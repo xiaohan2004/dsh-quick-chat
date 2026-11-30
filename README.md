@@ -32,6 +32,8 @@
 dsh plugin --profile web add ./dsh-quick-chat
 ```
 
+已在 DSH `0.2.2-rc.5` 的 Web profile 验证安装、启动和聊天路由注册。
+
 ## 工作原理
 
 ```
