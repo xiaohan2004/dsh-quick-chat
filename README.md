@@ -26,11 +26,19 @@
 
 ## 安装
 
-克隆或解压仓库后，在 DSH 的 **Plugins > Add plugin** 中选择插件目录。也可以使用 CLI，例如在 `dsh-quick-chat` 目录的上一级运行以下命令，将它装到 Web profile。
+在 DSH 的 **Plugins > Add plugin** 中粘贴以下 GitHub 地址。
+
+```text
+git+https://github.com/xiaohan2004/dsh-quick-chat.git#v1.1.3
+```
+
+也可以用 CLI 安装到 Web profile。
 
 ```sh
-dsh plugin --profile web add ./dsh-quick-chat
+dsh plugin --profile web add "git+https://github.com/xiaohan2004/dsh-quick-chat.git#v1.1.3"
 ```
+
+本机 Git 使用的 GitHub 凭据需要有此私有仓库的读取权限。如果改用本地源码，通过 **Plugins > Add plugin** 选择解压或克隆后的插件目录即可。
 
 已在 DSH `0.2.2-rc.5` 的 Web profile 验证安装、启动和聊天路由注册。
 
