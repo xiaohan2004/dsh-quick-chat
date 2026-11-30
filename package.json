@@ -16,7 +16,7 @@
     "client.js",
     "cordis.patch.yml",
     "locale/*.json",
-    "docs/DETAIL.md",
+    "docs",
     "icon.svg"
   ],
   "dsh": {

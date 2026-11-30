@@ -26,10 +26,10 @@
 
 ## 安装
 
-克隆仓库后，在 DSH 的 **Plugins > Add plugin** 中选择 `dsh-quick-chat` 目录，或在该目录的上一级运行以下命令。
+克隆或解压仓库后，在 DSH 的 **Plugins > Add plugin** 中选择插件目录。也可以使用 CLI，例如在 `dsh-quick-chat` 目录的上一级运行以下命令，将它装到 Web profile。
 
 ```sh
-dsh plugin add ./dsh-quick-chat
+dsh plugin --profile web add ./dsh-quick-chat
 ```
 
 ## 工作原理
@@ -64,5 +64,5 @@ dsh-quick-chat/
 ├── client.js           # Client 半：面板 UI + 侧栏入口
 ├── icon.svg            # 侧栏/插件页图标
 ├── locale/             # 展示元数据（en / zh）
-└── docs/DETAIL.md      # 插件详情页文档
+└── docs/               # 中英文插件详情页
 ```
