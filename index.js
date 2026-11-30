@@ -1,5 +1,5 @@
 /**
- * @local/dsh-quick-chat — Host half.
+ * dsh-quick-chat — Host half.
  *
  * A stateless chat bridge: the browser panel keeps the whole conversation in
  * memory and POSTs it to the SSE route registered here; this half forwards the

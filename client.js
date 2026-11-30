@@ -1,5 +1,5 @@
 /**
- * @local/dsh-quick-chat — browser half.
+ * dsh-quick-chat — browser half.
  *
  * Registers a global main panel (`main` keyed slot, id `dsh-quick-chat`) with a
  * matching sidebar launcher (`sidebar.panellist`). The conversation lives in
@@ -10,7 +10,7 @@
  * picker, and per-turn token statistics.
  */
 window.__ModuleLoader__.load({
-  id: '@local/dsh-quick-chat',
+  id: 'dsh-quick-chat',
   factory(require) {
     const React = require('react');
     const h = React.createElement;
