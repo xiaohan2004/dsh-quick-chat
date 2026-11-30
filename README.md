@@ -29,14 +29,16 @@
 在 DSH 的 **Plugins > Add plugin** 中粘贴以下 GitHub 地址。
 
 ```text
-git+https://github.com/xiaohan2004/dsh-quick-chat.git#v1.1.3
+git+https://github.com/xiaohan2004/dsh-quick-chat.git
 ```
 
 也可以用 CLI 安装到 Web profile。
 
 ```sh
-dsh plugin --profile web add "git+https://github.com/xiaohan2004/dsh-quick-chat.git#v1.1.3"
+dsh plugin --profile web add "git+https://github.com/xiaohan2004/dsh-quick-chat.git"
 ```
+
+这个地址会在安装时读取仓库默认分支的当前提交。要安装某次发布，可以用对应 [Release](https://github.com/xiaohan2004/dsh-quick-chat/releases) 里的带标签地址。
 
 本机 Git 使用的 GitHub 凭据需要有此私有仓库的读取权限。如果改用本地源码，通过 **Plugins > Add plugin** 选择解压或克隆后的插件目录即可。
 
