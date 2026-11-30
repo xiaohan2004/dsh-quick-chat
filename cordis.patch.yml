@@ -1,0 +1,4 @@
+- insert:
+    - id: dsh-quick-chat
+      name: '@local/dsh-quick-chat'
+      config: {}

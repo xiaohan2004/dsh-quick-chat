@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "Quick chat",
+    "description": "A temporary chat panel in the sidebar: in-memory conversation with the default model, no session, no files, no history on disk. Closing or refreshing the page clears everything.",
+    "detail": "docs/DETAIL.md"
+  }
+}
