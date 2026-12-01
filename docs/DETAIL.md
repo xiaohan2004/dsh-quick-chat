@@ -9,6 +9,12 @@ chatbot window backed by the app's default model selection.
   the page stays open, even while you switch to other panels.
 - **Model picker** in the panel header: pick any model the app's providers
   offer, or follow the app default. The choice lives in memory with the chat.
+- **Thinking-mode picker** next to the model picker: choose a reasoning effort
+  (for example off / low / high / max, depending on the model). "Default"
+  follows the app's configured effort or the model's own default.
+- **Live configuration sync**: changing the default model, the model list, or a
+  reasoning effort in DSH updates an already-open panel immediately, with no
+  page refresh.
 - **Reasoning section**: thinking text auto-expands while the model thinks and
   auto-collapses once the answer starts; click the header to toggle it.
 - **Markdown rendering** for answers: headings, bold, inline code, code
@@ -36,8 +42,8 @@ stateless.
 
 ## Notes and limits
 
-- Explicitly picked models use their own default reasoning effort; only the
-  app default keeps its configured reasoning effort.
+- The thinking-mode list comes from each model's own effort metadata; models
+  that expose no efforts show no picker.
 - Very long conversations are trimmed to the most recent 60 messages per
   request; the visible transcript keeps everything until you close the page.
 - The model catalog is cached in memory for 30 seconds.

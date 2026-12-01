@@ -5,23 +5,37 @@
  * memory and POSTs it to the SSE route registered here; this half forwards the
  * request to the selected (or default) model through the `llm` service and
  * streams the answer back as Server-Sent Events — including usage and timing
- * facts so the panel can show token statistics. Nothing is written to disk
- * and no Session is created — the Host half holds no conversation state.
+ * facts so the panel can show token statistics. A catalog route lists models,
+ * an efforts route lists one route's selectable thinking modes, and the chat
+ * route accepts an optional reasoning effort. Nothing is written to disk and
+ * no Session is created — the Host half holds no conversation state.
  */
 import { randomUUID } from 'node:crypto'
 
 /** Route prefix; distinct from the SPA, the /api gateway, and package assets. */
 const CHAT_PATH = '/dsh-quick-chat-api/chat'
 const CATALOG_PATH = '/dsh-quick-chat-api/catalog'
+const EFFORTS_PATH = '/dsh-quick-chat-api/efforts'
+const EVENTS_PATH = '/dsh-quick-chat-api/events'
 
 /** Request guards: a temporary chat needs generous but bounded requests. */
 const MAX_MESSAGES = 200
 const MAX_MESSAGE_CHARS = 32_000
 const MAX_BODY_CHARS = 2_000_000
+const MAX_EFFORT_CHARS = 100
 /** How long the model catalog (providers × models) stays cached in memory. */
 const CATALOG_TTL_MS = 30_000
+/** How long one route's reasoning-effort list stays cached in memory. */
+const EFFORTS_TTL_MS = 60_000
 /** Upper bound on the best-effort exact-route model metadata lookup. */
 const MODEL_INFO_TIMEOUT_MS = 2_000
+const EFFORTS_TIMEOUT_MS = 2_500
+/** How often the cheap selection fingerprint runs while a panel is listening. */
+const FINGERPRINT_INTERVAL_MS = 2_000
+/** SSE keepalive cadence for the invalidation stream. */
+const EVENTS_HEARTBEAT_MS = 20_000
+/** Coalescing window so one edit that raises several signals pushes once. */
+const INVALIDATE_DEBOUNCE_MS = 200
 
 const SYSTEM_PROMPT =
   'You are a helpful assistant in a temporary chat window. ' +
@@ -131,6 +145,126 @@ export function apply(ctx) {
 
   ctx.effect(() => {
     let catalogCache = null
+    const effortsCache = new Map()
+
+    // ---- live invalidation: push "the configuration changed" to open panels ----
+
+    /** Open invalidation streams; one per listening browser page. */
+    const subscribers = new Set()
+    /** Monotonic counter so a client can tell a newer push from an older one. */
+    let revision = 0
+
+    /**
+     * Cheap change fingerprint for facts no llm event reports: the app default
+     * selection (whose `Volatile` config commits only reach its own fiber) and
+     * the provider route list. Both reads are synchronous and allocation-light,
+     * so polling them every couple of seconds costs far less than one request.
+     */
+    const fingerprint = () => {
+      try {
+        const selection = agentDefaultModel.currentSelection()
+        const providers = llm.listProviders().map((provider) => provider.id).join(',')
+        return `${selection.provider}/${selection.model}/${selection.reasoningEffort ?? ''}|${providers}`
+      } catch {
+        return ''
+      }
+    }
+    let lastFingerprint = fingerprint()
+
+    /**
+     * Drop every cached fact immediately and tell the open panels to reload.
+     * One edit commonly raises several signals (a config commit fans out per
+     * settings document), so the push itself is coalesced: panels reload once
+     * per edit instead of once per signal.
+     */
+    let invalidateTimer = null
+    let pendingReason = null
+    const invalidate = (reason) => {
+      catalogCache = null
+      effortsCache.clear()
+      pendingReason = reason
+      if (invalidateTimer !== null) return
+      invalidateTimer = setTimeout(() => {
+        invalidateTimer = null
+        revision += 1
+        const payload = { type: 'invalidate', reason: pendingReason ?? 'change', revision }
+        pendingReason = null
+        for (const res of subscribers) {
+          try {
+            sseWrite(res, payload)
+          } catch {
+            subscribers.delete(res)
+          }
+        }
+      }, INVALIDATE_DEBOUNCE_MS)
+      invalidateTimer.unref?.()
+    }
+
+    // Host-side signals, each covering a different edit path: an adapter swap
+    // or config commit reports model and effort changes, and `settings` covers
+    // settings-document edits. A signal that never arrives is caught by the
+    // fingerprint below, so none of these is load-bearing on its own.
+    const listenerDisposers = []
+    for (const [name, reason] of [
+      ['llm/adapters-updated', 'adapters'],
+      ['llm/models-updated', 'models'],
+      ['loader/config-update', 'config'],
+      ['settings/document-updated', 'settings'],
+    ]) {
+      try {
+        listenerDisposers.push(ctx.on(name, () => invalidate(reason)))
+      } catch {
+        // An event the composition does not declare is simply absent here.
+      }
+    }
+
+    const fingerprintTimer = setInterval(() => {
+      // Nothing to notify and nothing to keep fresh while no panel is listening.
+      if (subscribers.size === 0) { lastFingerprint = fingerprint(); return }
+      const next = fingerprint()
+      if (next === lastFingerprint) return
+      lastFingerprint = next
+      invalidate('selection')
+    }, FINGERPRINT_INTERVAL_MS)
+    fingerprintTimer.unref?.()
+
+    /** GET the live invalidation stream consumed by the browser panel. */
+    const disposeEvents = webServer.register({
+      kind: 'exact',
+      path: EVENTS_PATH,
+      handler: (req, res) => {
+        if (req.method !== 'GET') {
+          res.writeHead(405, { allow: 'GET' })
+          res.end()
+          return
+        }
+        if (!sameOrigin(req, webServer)) {
+          res.writeHead(403)
+          res.end()
+          return
+        }
+        res.writeHead(200, {
+          'content-type': 'text/event-stream; charset=utf-8',
+          'cache-control': 'no-cache, no-transform',
+          connection: 'keep-alive',
+          'x-accel-buffering': 'no',
+        })
+        // Announce the current generation: a client that reconnects learns
+        // whether it missed anything without an extra round trip.
+        sseWrite(res, { type: 'ready', revision })
+        subscribers.add(res)
+        const heartbeat = setInterval(() => {
+          try { res.write(': keepalive\n\n') } catch { subscribers.delete(res) }
+        }, EVENTS_HEARTBEAT_MS)
+        heartbeat.unref?.()
+        const cleanup = () => {
+          clearInterval(heartbeat)
+          subscribers.delete(res)
+        }
+        res.on('close', cleanup)
+        res.on('error', cleanup)
+      },
+    })
 
     /** GET the model catalog: providers with their models, plus the default. */
     const disposeCatalog = webServer.register({
@@ -163,6 +297,62 @@ export function apply(ctx) {
       },
     })
 
+    /**
+     * GET one route's selectable reasoning efforts: what the model picker's
+     * thinking-mode selector offers. `resolveModelInfo` is authoritative but
+     * can be slow, so results cache per route; a failed resolution falls back
+     * to the cached entry until its TTL expires.
+     */
+    const disposeEfforts = webServer.register({
+      kind: 'exact',
+      path: EFFORTS_PATH,
+      resource: async (request) => {
+        const url = new URL(request.url)
+        const provider = url.searchParams.get('provider') ?? ''
+        const model = url.searchParams.get('model') ?? ''
+        if (provider.length === 0 || provider.length > 200
+          || model.length === 0 || model.length > 200) {
+          return Response.json(
+            { error: 'provider and model query parameters are required (1..200 chars)' },
+            { status: 400 },
+          )
+        }
+        const key = `${provider}|||${model}`
+        const cached = effortsCache.get(key)
+        if (cached !== undefined && Date.now() - cached.at < EFFORTS_TTL_MS) {
+          return Response.json(cached.data)
+        }
+        let info
+        try {
+          info = await Promise.race([
+            llm.resolveModelInfo(provider, model),
+            new Promise((resolve) => { setTimeout(() => resolve(undefined), EFFORTS_TIMEOUT_MS).unref?.() }),
+          ])
+        } catch {
+          info = undefined
+        }
+        const reasoning = info?.reasoning
+        if (reasoning === undefined || !Array.isArray(reasoning.efforts) || reasoning.efforts.length === 0) {
+          // No selectable efforts. A resolved model without reasoning is a real
+          // answer (cache it); a failed or timed-out lookup is transient (do
+          // not cache, so a later request can retry).
+          const data = { efforts: [], defaultEffort: null }
+          if (info !== undefined) effortsCache.set(key, { at: Date.now(), data })
+          return Response.json(data)
+        }
+        const data = {
+          efforts: reasoning.efforts.map((effort) => ({
+            id: effort.id,
+            name: effort.name,
+            ...(effort.description === undefined ? {} : { description: effort.description }),
+          })),
+          defaultEffort: reasoning.defaultEffort ?? null,
+        }
+        effortsCache.set(key, { at: Date.now(), data })
+        return Response.json(data)
+      },
+    })
+
     /** POST the in-memory history, stream the answer back as SSE. */
     const disposeChat = webServer.register({
       kind: 'exact',
@@ -189,7 +379,8 @@ export function apply(ctx) {
 
         // Route selection: an explicit pick from the panel, else the app's
         // default model selection. An explicit pick drops the default's
-        // reasoning effort so the picked model's own defaults apply.
+        // reasoning effort so the picked model's own defaults apply — unless
+        // the panel picked a thinking mode, which then wins over both.
         const fallback = defaultSelection()
         if (fallback === null) {
           res.writeHead(503, { 'content-type': 'application/json; charset=utf-8' })
@@ -221,6 +412,16 @@ export function apply(ctx) {
           provider = body.provider
           model = body.model
           reasoningEffort = undefined
+        }
+        if (body?.reasoningEffort !== undefined) {
+          if (typeof body.reasoningEffort !== 'string'
+            || body.reasoningEffort.length === 0
+            || body.reasoningEffort.length > MAX_EFFORT_CHARS) {
+            res.writeHead(400, { 'content-type': 'application/json; charset=utf-8' })
+            res.end(JSON.stringify({ error: 'reasoningEffort must be a non-empty string' }))
+            return
+          }
+          reasoningEffort = body.reasoningEffort
         }
 
         let requestMessages
@@ -311,8 +512,19 @@ export function apply(ctx) {
     })
 
     return () => {
+      clearInterval(fingerprintTimer)
+      if (invalidateTimer !== null) clearTimeout(invalidateTimer)
+      for (const dispose of listenerDisposers) {
+        try { dispose() } catch { /* already gone */ }
+      }
+      for (const res of subscribers) {
+        try { res.end() } catch { /* client already gone */ }
+      }
+      subscribers.clear()
+      disposeEvents()
       disposeChat()
       disposeCatalog()
+      disposeEfforts()
     }
   }, 'dsh-quick-chat: routes')
 }

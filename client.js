@@ -7,7 +7,8 @@
  * with the page, and is never persisted anywhere. Each turn POSTs the current
  * history to the Host half's SSE route and streams the answer, including a
  * lightweight Markdown rendering, a collapsible reasoning section, a model
- * picker, and per-turn token statistics.
+ * picker with a thinking-mode (reasoning-effort) picker, and per-turn token
+ * statistics.
  */
 window.__ModuleLoader__.load({
   id: 'dsh-quick-chat',
@@ -19,6 +20,8 @@ window.__ModuleLoader__.load({
     const PANEL_ID = 'dsh-quick-chat';
     const CHAT_URL = '/dsh-quick-chat-api/chat';
     const CATALOG_URL = '/dsh-quick-chat-api/catalog';
+    const EFFORTS_URL = '/dsh-quick-chat-api/efforts';
+    const EVENTS_URL = '/dsh-quick-chat-api/events';
     const MAX_REQUEST_MESSAGES = 60;
 
     const dictEn = {
@@ -40,6 +43,9 @@ window.__ModuleLoader__.load({
       reasoningOut: 'Reasoning',
       cache: 'Cache',
       defaultModel: 'App default',
+      effort: 'Thinking',
+      defaultEffort: 'Default',
+      effortHint: 'Thinking mode for this conversation; "Default" follows the app or the model\'s own default.',
     };
     const dictZh = {
       panel: '临时对话',
@@ -60,6 +66,9 @@ window.__ModuleLoader__.load({
       reasoningOut: '思考',
       cache: '缓存',
       defaultModel: '跟随默认',
+      effort: '思考',
+      defaultEffort: '默认',
+      effortHint: '本次对话的思考模式；「默认」跟随应用设置或模型自身的默认值。',
     };
 
     /** Module-scoped ephemeral store: survives panel unmount, dies with the page. */
@@ -74,6 +83,17 @@ window.__ModuleLoader__.load({
       /** Explicit model pick; null/null follows the app default. */
       provider: null,
       model: null,
+      /** Reasoning efforts of the currently selected route (or null while unknown). */
+      efforts: null,
+      /** What "Default" resolves to for this route, when the host reports one. */
+      defaultEffort: null,
+      /** Explicit reasoning-effort pick; null follows the route default. */
+      effort: null,
+      effortsRequestedKey: null,
+      /** Live invalidation stream from the Host half. */
+      eventsSource: null,
+      eventsTimer: null,
+      eventsRetry: 0,
       subscribe(listener) {
         this.listeners.add(listener);
         return () => { this.listeners.delete(listener); };
@@ -102,14 +122,112 @@ window.__ModuleLoader__.load({
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         chat.catalog = await res.json();
         chat.catalogFailed = false;
+        // A pick whose model vanished from the catalog (removed or renamed in
+        // the DSH configuration) would otherwise pin a dead route forever.
+        if (chat.provider && chat.model) {
+          const listed = chat.catalog.providers.some((provider) => provider.id === chat.provider
+            && provider.models.some((model) => model.id === chat.model));
+          if (!listed) { chat.provider = null; chat.model = null; chat.effort = null; }
+        }
       } catch {
         chat.catalogFailed = true;
       }
       chat.notify();
     }
 
+    /** The route the current picks resolve to, as [provider, model] or null. */
+    function currentRoute() {
+      if (chat.provider && chat.model) return [chat.provider, chat.model];
+      const catalog = chat.catalog;
+      if (catalog?.default?.provider && catalog?.default?.model) {
+        return [catalog.default.provider, catalog.default.model];
+      }
+      return null;
+    }
+
+    /** Load the selected route's reasoning efforts once per route change. */
+    async function loadEfforts() {
+      const route = currentRoute();
+      const key = route ? route.join('|||') : '';
+      chat.effortsRequestedKey = key;
+      if (!route) { chat.efforts = null; chat.notify(); return; }
+      try {
+        const res = await fetch(`${EFFORTS_URL}?provider=${encodeURIComponent(route[0])}&model=${encodeURIComponent(route[1])}`);
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const data = await res.json();
+        if (chat.effortsRequestedKey !== key) return; // a newer pick superseded this load
+        chat.efforts = Array.isArray(data.efforts) ? data.efforts : [];
+        chat.defaultEffort = typeof data.defaultEffort === 'string' ? data.defaultEffort : null;
+        if (!chat.efforts.some((entry) => entry.id === chat.effort)) chat.effort = null;
+      } catch {
+        if (chat.effortsRequestedKey !== key) return;
+        // A failed lookup hides the picker; the route's own default still
+        // applies. The next route change retries the load.
+        chat.efforts = [];
+        chat.defaultEffort = null;
+      }
+      chat.notify();
+    }
+
     function stopStreaming() {
       if (chat.controller) chat.controller.abort();
+    }
+
+    /** Reload everything the DSH configuration shapes, keeping best-known values on failure. */
+    async function refreshFromHost() {
+      await loadCatalog();
+      await loadEfforts();
+    }
+
+    /** Reopen the invalidation stream after a drop, backing off to a steady retry. */
+    function scheduleEventsReconnect() {
+      if (chat.eventsTimer !== null) return;
+      const delay = Math.min(30_000, 1000 * 2 ** Math.min(chat.eventsRetry, 5));
+      chat.eventsRetry += 1;
+      chat.eventsTimer = setTimeout(() => {
+        chat.eventsTimer = null;
+        connectEvents();
+      }, delay);
+    }
+
+    /**
+     * Follow the Host half's invalidation stream: a DSH configuration or
+     * settings change pushes one event, and the open panel reloads the model
+     * catalog and the current route's thinking modes without a page refresh.
+     */
+    function connectEvents() {
+      if (chat.eventsSource) return;
+      if (typeof EventSource !== 'function') { scheduleEventsReconnect(); return; }
+      let source;
+      try {
+        source = new EventSource(EVENTS_URL);
+      } catch {
+        scheduleEventsReconnect();
+        return;
+      }
+      chat.eventsSource = source;
+      // Frames are written as bare `data:` lines, so they all arrive as the
+      // default `message` event; the payload's `type` selects the handling.
+      source.onmessage = (event) => {
+        let payload;
+        try { payload = JSON.parse(event.data); } catch { return; }
+        if (!payload || typeof payload !== 'object') return;
+        if (payload.type === 'ready') { chat.eventsRetry = 0; return; }
+        if (payload.type === 'invalidate') void refreshFromHost();
+      };
+      source.onerror = () => {
+        // EventSource reconnects by itself while CONNECTING; a CLOSED stream
+        // means it gave up, so this side owns the retry.
+        if (source.readyState !== 2 /* CLOSED */) return;
+        if (chat.eventsSource === source) chat.eventsSource = null;
+        scheduleEventsReconnect();
+      };
+    }
+
+    /** Detach the stream and any pending retry; used when the plugin unloads. */
+    function closeEvents() {
+      if (chat.eventsTimer !== null) { clearTimeout(chat.eventsTimer); chat.eventsTimer = null; }
+      if (chat.eventsSource) { chat.eventsSource.close(); chat.eventsSource = null; }
     }
 
     async function sendMessage(text) {
@@ -143,6 +261,7 @@ window.__ModuleLoader__.load({
           body: JSON.stringify({
             messages: historyForRequest(),
             ...(chat.provider && chat.model ? { provider: chat.provider, model: chat.model } : {}),
+            ...(chat.effort ? { reasoningEffort: chat.effort } : {}),
           }),
           signal: controller.signal,
         });
@@ -476,6 +595,40 @@ window.__ModuleLoader__.load({
         `${option.provider} · ${option.model}`)));
     }
 
+    /** Reasoning-effort picker; hidden until the route's efforts are known. */
+    function ThinkingPicker({ t }) {
+      const route = currentRoute();
+      if (!route) return null;
+      if (chat.efforts === null) {
+        return h('span', { className: 'qkc-model qkc-model-loading' }, `${t('effort')}…`);
+      }
+      // "Default" names the level it actually resolves to, so an unset picker
+      // never leaves the effective thinking mode a mystery.
+      const resolved = chat.defaultEffort === null
+        ? null
+        : chat.efforts.find((entry) => entry && entry.id === chat.defaultEffort);
+      const defaultLabel = resolved
+        ? `${t('defaultEffort')} · ${resolved.name || resolved.id}`
+        : t('defaultEffort');
+      const options = [h('option', { key: '', value: '' }, defaultLabel)];
+      for (const entry of chat.efforts) {
+        if (!entry || typeof entry.id !== 'string' || entry.id === '') continue;
+        options.push(h('option', { key: entry.id, value: entry.id }, entry.name || entry.id));
+      }
+      if (options.length === 1) return null; // this model exposes no thinking modes
+      return h('select', {
+        className: 'qkc-select qkc-effort',
+        value: chat.effort ?? '',
+        disabled: chat.streaming,
+        title: t('effortHint'),
+        'aria-label': t('effort'),
+        onChange: (event) => {
+          chat.effort = event.target.value === '' ? null : event.target.value;
+          chat.notify();
+        },
+      }, options);
+    }
+
     function DshQuickChatPanel({ t }) {
       const [, force] = React.useReducer((x) => x + 1, 0);
       const listRef = React.useRef(null);
@@ -485,7 +638,20 @@ window.__ModuleLoader__.load({
       React.useEffect(() => chat.subscribe(force), []);
       React.useEffect(() => {
         if (!chat.catalogRequested) { chat.catalogRequested = true; void loadCatalog(); }
+        connectEvents();
       }, []);
+      // Reload the thinking-mode list whenever the selected route changes
+      // (an explicit pick, or the default selection once the catalog lands).
+      const routeKey = currentRoute()?.join('|||') ?? '';
+      React.useEffect(() => {
+        loadEfforts();
+      }, [routeKey]);
+      // A pick made for one model must not leak into the next: drop the effort
+      // when the selected route changes (the loader re-validates afterwards).
+      React.useEffect(() => {
+        chat.effort = null;
+        chat.defaultEffort = null;
+      }, [routeKey]);
       React.useEffect(() => {
         if (pinnedRef.current && listRef.current) {
           listRef.current.scrollTop = listRef.current.scrollHeight;
@@ -520,6 +686,7 @@ window.__ModuleLoader__.load({
         h('div', { className: 'qkc-header' },
           h('span', { className: 'qkc-title' }, t('title')),
           h(ModelPicker, { t }),
+          h(ThinkingPicker, { t }),
           h('span', { className: 'qkc-spacer' }),
           h('button', {
             type: 'button', className: 'qkc-btn', onClick: () => chat.clear(),
@@ -560,7 +727,7 @@ window.__ModuleLoader__.load({
 
     const CSS = `
 .qkc-panel { display: flex; flex-direction: column; height: 100%; min-height: 0; background: var(--dsw-alias-bg-base); color: var(--dsw-alias-label-primary); }
-.qkc-header { display: flex; align-items: center; gap: 8px; padding: 10px 16px; border-bottom: 1px solid var(--dsw-alias-border-l1); }
+.qkc-header { display: flex; align-items: center; gap: 8px; padding: 10px 16px; border-bottom: 1px solid var(--dsw-alias-border-l1); flex-wrap: wrap; }
 .qkc-title { font-weight: 600; font-size: 13px; }
 .qkc-spacer { flex: 1; }
 .qkc-btn { font: inherit; font-size: 12px; color: var(--dsw-alias-label-primary); background: var(--dsw-alias-bg-layer-2); border: 1px solid var(--dsw-alias-border-l1); border-radius: 6px; padding: 3px 10px; cursor: pointer; }
@@ -587,6 +754,7 @@ window.__ModuleLoader__.load({
 .qkc-select { font: inherit; font-size: 11px; color: var(--dsw-alias-label-primary); background: var(--dsw-alias-bg-layer-1); border: 1px solid var(--dsw-alias-border-l1); border-radius: 999px; padding: 2px 8px; max-width: 260px; }
 .qkc-select:disabled { opacity: 0.5; }
 .qkc-select:focus { outline: none; border-color: var(--dsw-alias-border-l2); }
+.qkc-select.qkc-effort { max-width: 160px; }
 .qkc-model { font-size: 11px; color: var(--dsw-alias-label-secondary); border: 1px solid var(--dsw-alias-border-l1); border-radius: 999px; padding: 1px 8px; }
 .qkc-model-loading { opacity: 0.6; }
 .qkc-reasoning { margin-bottom: 6px; }
@@ -628,6 +796,19 @@ window.__ModuleLoader__.load({
         const t = ctx.locale.bind(NS);
         // A locale switch re-renders any open panel through the store's notify.
         ctx.effect(() => ctx.locale.subscribe(() => { chat.notify(); }), 'dsh-quick-chat: locale sync');
+
+        // Catch up whenever the page becomes visible again: an SSE push missed
+        // while the tab slept, or a connection the browser suspended, must not
+        // leave a stale picker behind.
+        ctx.effect(() => {
+          const onVisibility = () => {
+            if (document.visibilityState === 'visible' && chat.catalogRequested) void refreshFromHost();
+          };
+          document.addEventListener('visibilitychange', onVisibility);
+          return () => document.removeEventListener('visibilitychange', onVisibility);
+        }, 'dsh-quick-chat: refresh on visibility');
+
+        ctx.effect(() => () => closeEvents(), 'dsh-quick-chat: events cleanup');
 
         ctx.effect(() => {
           const element = document.createElement('style');

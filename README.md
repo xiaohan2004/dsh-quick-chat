@@ -9,6 +9,8 @@
 - **多轮上下文**保存在页面内存中：切换面板不丢失，同一窗口内连续追问
 - 「新对话」一键清空重来；「停止」随时中断回答（同时中断上游模型请求）
 - **模型选择**：面板顶部可切换本次对话使用的模型（默认跟随应用设置）
+- **思考模式选择**：模型选择器旁可挑选思考力度（如 关闭/低/高/最大，随模型而定）；「默认」跟随应用设置或模型自身默认值
+- **配置实时同步**：在 DSH 里改默认模型、模型列表或思考力度后，已打开的面板会立即跟着更新，无需刷新页面
 - **思考过程**：回答前的思考文本在思考时自动展开，思考完自动收起，可随时点击展开/收起
 - **Markdown 渲染**：标题、加粗、行内代码、代码块、列表、表格、引用、链接
 - **Token 统计**：每条回答下方显示 上下文（输入侧 prompt，随对话单调增长，含模型窗口上限）· 输出（可见回答）· 思考（无则显示 0；provider 上报精确值，否则按字符占比估算）· tok/s · 缓存命中率（provider 上报才显示）· 耗时
@@ -53,16 +55,20 @@ dsh plugin --profile web add "git+https://github.com/xiaohan2004/dsh-quick-chat.
 ```
 
 - **Client 半**（`client.js`）：注册 `main` 全局面板与 `sidebar.panellist` 侧栏入口；对话历史只存于模块级内存对象，组件卸载不丢、页面关闭即亡
-- **Host 半**（`index.js`）：在本地 Web 服务上注册两个路由——
+- **Host 半**（`index.js`）：在本地 Web 服务上注册四个路由——
   - `GET /dsh-quick-chat-api/catalog`：返回可选模型目录（各 provider 的模型列表 + 应用默认模型）
-  - `POST /dsh-quick-chat-api/chat`：接收内存历史与可选的 provider/model，经 `llm.stream` 转发，SSE 流式返回（含 usage 与计时）
+  - `GET /dsh-quick-chat-api/efforts`：返回某个 provider/model 路由可选的思考力度列表
+  - `GET /dsh-quick-chat-api/events`：SSE 推送流，配置变化时通知面板刷新
+  - `POST /dsh-quick-chat-api/chat`：接收内存历史与可选的 provider/model、reasoningEffort，经 `llm.stream` 转发，SSE 流式返回（含 usage 与计时）
+- Host 半监听 `llm/adapters-updated`、`llm/models-updated`、`loader/config-update`、`settings/document-updated`；另有 2 秒一次的选择指纹兜底（仅在有面板连接时运行），覆盖只发往所属 fiber 的 `volatile` 配置变更。任一信号到达即清空缓存并推送刷新
 - Host 半自身无状态，天然不留痕；聊天路由仅接受本应用来源的请求
 
 ## 限制
 
-- 面板内未提供 reasoning effort（思考力度）选择，显式选模型时使用该模型自身的默认值
+- 思考模式选择基于模型自身的 effort 列表（`resolveModelInfo`）；不暴露思考力度的模型不显示该选择器
 - 每次请求最多携带最近 60 条消息（更早的轮次不参与请求，但界面仍完整显示）
-- 模型目录有 30 秒内存缓存，新增 provider/模型后最多延迟 30 秒出现
+- 模型目录有 30 秒内存缓存，思考力度列表有 60 秒内存缓存；配置变更会立即清空它们，缓存只是遗漏事件时的兜底
+- 页面切到后台再切回来时（`visibilitychange`）也会主动重新同步一次
 - Markdown 为内置轻量渲染器（安全、无 HTML 注入），覆盖常见语法：标题、加粗、行内代码、代码块、列表、表格、引用、删除线、链接；复杂嵌套语法可能显示为纯文本
 - 刷新页面即清空——这是特性，不是 bug
 
