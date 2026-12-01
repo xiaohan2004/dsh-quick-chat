@@ -1,6 +1,6 @@
 {
   "name": "dsh-quick-chat",
-  "version": "1.3.0",
+  "version": "1.3.1",
   "private": true,
   "type": "module",
   "description": "Stateless quick chat panel: an in-memory conversation window with no session or files.",

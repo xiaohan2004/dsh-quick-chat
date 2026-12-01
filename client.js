@@ -15,6 +15,9 @@ window.__ModuleLoader__.load({
   factory(require) {
     const React = require('react');
     const h = React.createElement;
+    let Button;
+    try { Button = require('@deepseek-ai/dsh-client-ui-primitives').Button; }
+    catch { /* Use the themed HTML button on hosts without shared controls. */ }
 
     const NS = 'dshQuickChat';
     const PANEL_ID = 'dsh-quick-chat';
@@ -27,12 +30,13 @@ window.__ModuleLoader__.load({
     const dictEn = {
       panel: 'Quick chat',
       title: 'Quick chat',
-      placeholder: 'Ask anything… (Enter to send, Shift+Enter for a new line)',
+      placeholder: 'Write a message…',
       send: 'Send',
       stop: 'Stop',
       clear: 'New chat',
-      empty: 'A temporary chat with no session, no files, and no history on disk. Close or refresh this page and everything is gone.',
-      hint: 'In-memory only: nothing is saved. Switching panels keeps the conversation; closing or refreshing the page clears it.',
+      emptyTitle: 'Start a quick chat',
+      empty: 'Your conversation stays in this page and clears when you close or reload it.',
+      hint: 'Enter to send · Shift+Enter for a new line',
       errorPrefix: 'Request failed',
       assistant: 'Assistant',
       thinking: 'Thinking…',
@@ -43,6 +47,7 @@ window.__ModuleLoader__.load({
       reasoningOut: 'Reasoning',
       cache: 'Cache',
       defaultModel: 'App default',
+      noModel: 'No model configured',
       effort: 'Thinking',
       defaultEffort: 'Default',
       effortHint: 'Thinking mode for this conversation; "Default" follows the app or the model\'s own default.',
@@ -50,12 +55,13 @@ window.__ModuleLoader__.load({
     const dictZh = {
       panel: '临时对话',
       title: '临时对话',
-      placeholder: '随便问点什么…（Enter 发送，Shift+Enter 换行）',
+      placeholder: '输入消息…',
       send: '发送',
       stop: '停止',
       clear: '新对话',
-      empty: '一个不留痕的临时聊天窗口：不建会话、不写文件、不存历史。关闭或刷新页面，内容即消失。',
-      hint: '对话只保存在本页内存中，不会写入任何记录；切换面板会保留，关闭或刷新页面即清空。',
+      emptyTitle: '开始临时对话',
+      empty: '对话只保存在当前页面，关闭或刷新后清空。',
+      hint: 'Enter 发送 · Shift+Enter 换行',
       errorPrefix: '请求失败',
       assistant: '助手',
       thinking: '思考中…',
@@ -66,6 +72,7 @@ window.__ModuleLoader__.load({
       reasoningOut: '思考',
       cache: '缓存',
       defaultModel: '跟随默认',
+      noModel: '未配置模型',
       effort: '思考',
       defaultEffort: '默认',
       effortHint: '本次对话的思考模式；「默认」跟随应用设置或模型自身的默认值。',
@@ -531,6 +538,7 @@ window.__ModuleLoader__.load({
       const rowClass = message.role === 'user' ? 'qkc-row qkc-user' : 'qkc-row qkc-assistant';
       const children = [];
       if (message.role === 'assistant') {
+        children.push(h('div', { key: 'byline', className: 'qkc-byline' }, t('assistant')));
         children.push(h(ReasoningSection, { key: 'reasoning', message, t }));
         children.push(h('div', { key: 'text', className: 'qkc-text' },
           message.text ? renderMarkdownSafe(message.text)
@@ -574,6 +582,9 @@ window.__ModuleLoader__.load({
           pushOption(provider.id, model.id);
         }
       }
+      if (options.length === 0) {
+        return h('span', { className: 'qkc-model' }, t('noModel'));
+      }
       return h('select', {
         className: 'qkc-select',
         value: selectedKey,
@@ -593,6 +604,14 @@ window.__ModuleLoader__.load({
         },
       }, options.map((option) => h('option', { key: option.key, value: option.key },
         `${option.provider} · ${option.model}`)));
+    }
+
+    function ChatButton({ className, variant = 'ghost', disabled, onClick, children }) {
+      return Button
+        ? h(Button, { className, type: 'button', size: 'sm', variant, disabled, onClick }, children)
+        : h('button', {
+          className: 'qkc-btn ' + className, type: 'button', 'data-variant': variant, disabled, onClick,
+        }, children);
     }
 
     /** Reasoning-effort picker; hidden until the route's efforts are known. */
@@ -632,10 +651,16 @@ window.__ModuleLoader__.load({
     function DshQuickChatPanel({ t }) {
       const [, force] = React.useReducer((x) => x + 1, 0);
       const listRef = React.useRef(null);
+      const inputRef = React.useRef(null);
       const pinnedRef = React.useRef(true);
       const [draft, setDraft] = React.useState('');
+      const focusInput = React.useCallback(() => inputRef.current?.focus({ preventScroll: true }), []);
 
       React.useEffect(() => chat.subscribe(force), []);
+      React.useEffect(() => {
+        const frame = requestAnimationFrame(focusInput);
+        return () => cancelAnimationFrame(frame);
+      }, [focusInput]);
       React.useEffect(() => {
         if (!chat.catalogRequested) { chat.catalogRequested = true; void loadCatalog(); }
         connectEvents();
@@ -669,6 +694,7 @@ window.__ModuleLoader__.load({
         if (!text.trim() || chat.streaming) return;
         setDraft('');
         pinnedRef.current = true;
+        focusInput();
         void sendMessage(text);
       };
 
@@ -682,80 +708,175 @@ window.__ModuleLoader__.load({
       const rows = chat.messages.map((message, index) =>
         h(MessageRow, { key: index, message, t }));
 
-      return h('div', { className: 'qkc-panel' },
-        h('div', { className: 'qkc-header' },
-          h('span', { className: 'qkc-title' }, t('title')),
-          h(ModelPicker, { t }),
-          h(ThinkingPicker, { t }),
-          h('span', { className: 'qkc-spacer' }),
-          h('button', {
-            type: 'button', className: 'qkc-btn', onClick: () => chat.clear(),
-            disabled: chat.messages.length === 0,
-          }, t('clear'))),
+      return h('section', { className: 'qkc-panel', 'aria-label': t('title') },
+        h('header', { className: 'qkc-header' },
+          h('div', { className: 'qkc-header-inner qkc-content-width' },
+            h('h2', { className: 'qkc-title' }, t('title')),
+            h('div', { className: 'qkc-pickers' }, h(ModelPicker, { t }), h(ThinkingPicker, { t })),
+            h(ChatButton, {
+              className: 'qkc-clear', onClick: () => { chat.clear(); focusInput(); },
+              disabled: chat.messages.length === 0,
+            }, t('clear')))),
         h('div', { className: 'qkc-list', ref: listRef, onScroll },
-          rows.length === 0
-            ? h('div', { className: 'qkc-empty' }, t('empty'))
-            : rows),
-        h('div', { className: 'qkc-composer' },
-          h('textarea', {
-            className: 'qkc-input',
-            value: draft,
-            placeholder: t('placeholder'),
-            onChange: (event) => setDraft(event.target.value),
-            onKeyDown,
-            disabled: chat.streaming,
-            rows: 2,
-          }),
-          chat.streaming
-            ? h('button', { type: 'button', className: 'qkc-btn qkc-stop', onClick: stopStreaming }, t('stop'))
-            : h('button', {
-              type: 'button', className: 'qkc-btn qkc-send', onClick: submit,
-              disabled: draft.trim() === '',
-            }, t('send'))),
-        h('div', { className: 'qkc-hint' }, t('hint')));
+          h('div', { className: 'qkc-transcript qkc-content-width' },
+            rows.length === 0
+              ? h('div', { className: 'qkc-empty' },
+                h('div', { className: 'qkc-empty-mark' }, h(PanelIcon, { size: 24 })),
+                h('h3', { className: 'qkc-empty-title' }, t('emptyTitle')),
+                h('p', { className: 'qkc-empty-copy' }, t('empty')))
+              : rows)),
+        h('footer', { className: 'qkc-footer' },
+          h('div', { className: 'qkc-composer qkc-content-width' },
+            h('textarea', {
+              className: 'qkc-input',
+              ref: inputRef,
+              value: draft,
+              placeholder: t('placeholder'),
+              'aria-label': t('placeholder'),
+              onChange: (event) => setDraft(event.target.value),
+              onKeyDown,
+              rows: 2,
+            }),
+            h('div', { className: 'qkc-composer-actions' },
+              h('span', { className: 'qkc-hint' }, t('hint')),
+              chat.streaming
+                ? h(ChatButton, {
+                  className: 'qkc-stop', onClick: () => { stopStreaming(); focusInput(); },
+                }, t('stop'))
+                : h(ChatButton, {
+                  className: 'qkc-send', variant: 'primary', onClick: submit, disabled: draft.trim() === '',
+                }, t('send'))))));
     }
 
     const PanelIcon = function PanelIcon({ size }) {
       return h('svg', {
         viewBox: '0 0 24 24', width: size, height: size,
-        fill: 'none', stroke: 'currentColor', 'stroke-width': 1.8,
-        'stroke-linecap': 'round', 'stroke-linejoin': 'round', 'aria-hidden': true,
+        fill: 'none', stroke: 'currentColor', strokeWidth: 1.8,
+        strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true,
       }, h('path', {
         d: 'M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z',
       }));
     };
 
     const CSS = `
-.qkc-panel { display: flex; flex-direction: column; height: 100%; min-height: 0; background: var(--dsw-alias-bg-base); color: var(--dsw-alias-label-primary); }
-.qkc-header { display: flex; align-items: center; gap: 8px; padding: 10px 16px; border-bottom: 1px solid var(--dsw-alias-border-l1); flex-wrap: wrap; }
-.qkc-title { font-weight: 600; font-size: 13px; }
-.qkc-spacer { flex: 1; }
-.qkc-btn { font: inherit; font-size: 12px; color: var(--dsw-alias-label-primary); background: var(--dsw-alias-bg-layer-2); border: 1px solid var(--dsw-alias-border-l1); border-radius: 6px; padding: 3px 10px; cursor: pointer; }
-.qkc-btn:hover:not(:disabled) { border-color: var(--dsw-alias-border-l2); }
+.qkc-panel {
+  --qkc-inset: clamp(14px, 3vw, 28px);
+  --qkc-accent-surface: color-mix(in srgb, var(--dsw-alias-label-primary) 6%, var(--dsw-alias-bg-layer-1, transparent));
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+  min-width: 0;
+  background: var(--dsw-alias-bg-base, var(--dsw-alias-bg-layer-1));
+  color: var(--dsw-alias-label-primary);
+}
+.qkc-content-width { box-sizing: border-box; width: 100%; max-width: 840px; margin-inline: auto; }
+.qkc-header {
+  padding: 12px var(--qkc-inset);
+  border-bottom: 1px solid var(--dsw-alias-border-l1);
+}
+.qkc-header-inner, .qkc-pickers { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-width: 0; }
+.qkc-header-inner { gap: 8px 16px; }
+.qkc-title { margin: 0 auto 0 0; flex: 1 0 auto; font-size: 15px; font-weight: 600; line-height: 22px; }
+.qkc-pickers { max-width: 100%; }
+.qkc-clear { flex-shrink: 0; white-space: nowrap; }
+.qkc-btn {
+  font: inherit;
+  font-size: 13px;
+  min-height: 28px;
+  padding: 4px 12px;
+  color: inherit;
+  background: var(--dsw-alias-bg-layer-2);
+  border: 1px solid var(--dsw-alias-border-l2);
+  border-radius: var(--dsw-radius-md, 8px);
+  cursor: pointer;
+}
+.qkc-btn[data-variant="primary"] {
+  color: var(--dsw-alias-bg-base);
+  background: var(--dsw-alias-state-business-primary);
+  border-color: transparent;
+}
 .qkc-btn:disabled { opacity: 0.45; cursor: default; }
-.qkc-list { flex: 1; min-height: 0; overflow-y: auto; padding: 16px; display: flex; flex-direction: column; gap: 12px; }
+.qkc-list { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 22px var(--qkc-inset); }
+.qkc-transcript { min-height: 100%; display: flex; flex-direction: column; gap: 22px; }
 .qkc-row { display: flex; }
 .qkc-user { justify-content: flex-end; }
 .qkc-assistant { justify-content: flex-start; }
-.qkc-bubble { max-width: min(82%, 780px); border-radius: 10px; padding: 8px 12px; font-size: 13px; line-height: 1.55; }
-.qkc-user .qkc-bubble { background: var(--dsw-alias-bg-layer-2); border: 1px solid var(--dsw-alias-border-l1); }
-.qkc-assistant .qkc-bubble { background: var(--dsw-alias-bg-layer-1); border: 1px solid var(--dsw-alias-border-l1); }
+.qkc-bubble { min-width: 0; max-width: 100%; font-size: 14px; line-height: 1.65; }
+.qkc-user .qkc-bubble {
+  max-width: 80%;
+  padding: 10px 14px;
+  border: 1px solid var(--dsw-alias-border-l1);
+  border-radius: 14px 14px 5px 14px;
+  background: var(--qkc-accent-surface);
+}
+.qkc-user .qkc-text { white-space: pre-wrap; }
+.qkc-byline { margin-bottom: 4px; font-size: 12px; font-weight: 600; color: var(--dsw-alias-label-secondary); }
 .qkc-text { overflow-wrap: anywhere; }
-.qkc-pending { color: var(--dsw-alias-label-secondary); font-style: italic; }
+.qkc-pending { color: var(--dsw-alias-label-secondary); }
 .qkc-error { margin-top: 6px; font-size: 12px; color: var(--dsw-alias-state-error-primary); white-space: pre-wrap; }
-.qkc-empty { margin: auto; max-width: 420px; text-align: center; font-size: 12px; color: var(--dsw-alias-label-secondary); line-height: 1.6; }
-.qkc-composer { display: flex; align-items: flex-end; gap: 8px; padding: 10px 16px; border-top: 1px solid var(--dsw-alias-border-l1); }
-.qkc-input { flex: 1; font: inherit; font-size: 13px; color: var(--dsw-alias-label-primary); background: var(--dsw-alias-bg-layer-1); border: 1px solid var(--dsw-alias-border-l1); border-radius: 8px; padding: 8px 10px; resize: none; max-height: 140px; }
-.qkc-input:focus { outline: none; border-color: var(--dsw-alias-border-l2); }
-.qkc-input:disabled { opacity: 0.6; }
-.qkc-send, .qkc-stop { white-space: nowrap; padding: 8px 14px; }
+.qkc-empty { margin: auto; max-width: 380px; text-align: center; }
+.qkc-empty-mark {
+  display: grid;
+  place-items: center;
+  width: 48px;
+  height: 48px;
+  margin: 0 auto 14px;
+  border-radius: 14px;
+  background: var(--qkc-accent-surface);
+  color: var(--dsw-alias-label-secondary);
+}
+.qkc-empty-title { margin: 0; font-size: 18px; font-weight: 600; line-height: 1.4; }
+.qkc-empty-copy { margin: 8px 0 0; font-size: 13px; line-height: 1.6; color: var(--dsw-alias-label-secondary); }
+.qkc-footer { padding: 0 var(--qkc-inset) 18px; }
+.qkc-composer {
+  padding: 10px 12px 8px;
+  border: 1px solid var(--dsw-alias-border-l2);
+  border-radius: 14px;
+  background: var(--dsw-alias-bg-layer-1);
+  box-shadow: 0 3px 14px color-mix(in srgb, var(--dsw-alias-label-primary) 5%, transparent);
+}
+.qkc-composer:focus-within {
+  border-color: color-mix(in srgb, var(--dsw-alias-state-business-primary) 72%, var(--dsw-alias-border-l2));
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--dsw-alias-state-business-primary) 12%, transparent);
+}
+.qkc-input {
+  box-sizing: border-box;
+  display: block;
+  width: 100%;
+  min-height: 44px;
+  max-height: 140px;
+  padding: 2px;
+  border: 0;
+  outline: none;
+  resize: none;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-size: 14px;
+  line-height: 22px;
+}
+.qkc-input::placeholder { color: var(--dsw-alias-label-secondary); }
+.qkc-composer-actions { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-top: 6px; }
+.qkc-send, .qkc-stop { flex-shrink: 0; white-space: nowrap; }
 .qkc-stop { color: var(--dsw-alias-state-error-primary); }
-.qkc-hint { padding: 0 16px 8px; font-size: 11px; color: var(--dsw-alias-label-secondary); }
-.qkc-select { font: inherit; font-size: 11px; color: var(--dsw-alias-label-primary); background: var(--dsw-alias-bg-layer-1); border: 1px solid var(--dsw-alias-border-l1); border-radius: 999px; padding: 2px 8px; max-width: 260px; }
+.qkc-hint { font-size: 11px; line-height: 16px; color: var(--dsw-alias-label-secondary); }
+.qkc-select {
+  min-height: 28px;
+  max-width: min(100%, 260px);
+  padding: 2px 8px;
+  border: 1px solid var(--dsw-alias-border-l2);
+  border-radius: var(--dsw-radius-md, 8px);
+  background: var(--dsw-alias-bg-layer-1);
+  color: inherit;
+  font: inherit;
+  font-size: 12px;
+  text-overflow: ellipsis;
+}
 .qkc-select:disabled { opacity: 0.5; }
-.qkc-select:focus { outline: none; border-color: var(--dsw-alias-border-l2); }
-.qkc-select.qkc-effort { max-width: 160px; }
-.qkc-model { font-size: 11px; color: var(--dsw-alias-label-secondary); border: 1px solid var(--dsw-alias-border-l1); border-radius: 999px; padding: 1px 8px; }
+.qkc-select:focus-visible, .qkc-btn:focus-visible { outline: 2px solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary)); outline-offset: 2px; }
+.qkc-select.qkc-effort { max-width: min(100%, 180px); }
+.qkc-model { font-size: 12px; color: var(--dsw-alias-label-secondary); }
 .qkc-model-loading { opacity: 0.6; }
 .qkc-reasoning { margin-bottom: 6px; }
 .qkc-reasoning-toggle { display: inline-flex; align-items: center; gap: 4px; font: inherit; font-size: 11px; color: var(--dsw-alias-label-secondary); background: none; border: none; padding: 2px 4px; cursor: pointer; }
@@ -763,7 +884,7 @@ window.__ModuleLoader__.load({
 .qkc-chevron { display: inline-block; transition: transform 120ms ease; font-size: 10px; }
 .qkc-chevron.qkc-open { transform: rotate(90deg); }
 .qkc-reasoning-body { margin-top: 4px; padding: 6px 10px; border-left: 2px solid var(--dsw-alias-border-l2); font-size: 11px; line-height: 1.5; color: var(--dsw-alias-label-secondary); white-space: pre-wrap; overflow-wrap: anywhere; max-height: 200px; overflow-y: auto; }
-.qkc-stats { margin-top: 6px; font-size: 11px; color: var(--dsw-alias-label-secondary); display: flex; flex-wrap: wrap; column-gap: 14px; row-gap: 2px; }
+.qkc-stats { margin-top: 8px; font-size: 11px; font-variant-numeric: tabular-nums; color: var(--dsw-alias-label-secondary); display: flex; flex-wrap: wrap; column-gap: 9px; row-gap: 2px; }
 .qkc-stat { white-space: nowrap; }
 .qkc-stat-sep { opacity: 0.55; }
 .qkc-md > :first-child { margin-top: 0; }

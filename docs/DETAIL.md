@@ -7,6 +7,8 @@ chatbot window backed by the app's default model selection.
 
 - Chat with streaming answers; multi-turn context is kept for the whole time
   the page stays open, even while you switch to other panels.
+- The input gets focus when you open the panel or send a message. You can
+  draft your next message while the answer streams.
 - **Model picker** in the panel header: pick any model the app's providers
   offer, or follow the app default. The choice lives in memory with the chat.
 - **Thinking-mode picker** next to the model picker: choose a reasoning effort
