@@ -15,9 +15,11 @@ window.__ModuleLoader__.load({
   factory(require) {
     const React = require('react');
     const h = React.createElement;
-    let Button;
-    try { Button = require('@deepseek-ai/dsh-client-ui-primitives').Button; }
+    let ui;
+    try { ui = require('@deepseek-ai/dsh-client-ui-primitives'); }
     catch { /* Use the themed HTML button on hosts without shared controls. */ }
+    const Button = ui?.Button;
+    const PlusIcon = ui?.IconPlusOutlineRegular;
 
     const NS = 'dshQuickChat';
     const PANEL_ID = 'dsh-quick-chat';
@@ -781,9 +783,11 @@ window.__ModuleLoader__.load({
           h('div', { className: 'qkc-header-inner qkc-content-width' },
             h('h2', { className: 'qkc-title' }, t('title')),
             h(ChatButton, {
-              className: 'qkc-clear', onClick: () => { chat.clear(); focusInput(); },
+              className: 'qkc-clear', variant: 'outline', onClick: () => { chat.clear(); focusInput(); },
               disabled: chat.messages.length === 0,
-            }, t('clear')))),
+            },
+            h('span', { className: 'qkc-clear-icon', 'aria-hidden': true }, PlusIcon ? h(PlusIcon) : '+'),
+            t('clear')))),
         h('div', { className: 'qkc-list', ref: listRef, onScroll },
           h('div', { className: 'qkc-transcript qkc-content-width' },
             rows.length === 0
@@ -849,6 +853,8 @@ window.__ModuleLoader__.load({
 .qkc-title { margin: 0 auto 0 0; flex: 1 0 auto; font-size: 15px; font-weight: 600; line-height: 22px; }
 .qkc-pickers { max-width: 100%; }
 .qkc-clear { flex-shrink: 0; white-space: nowrap; }
+.qkc-clear-icon { display: inline-flex; justify-content: center; align-items: center; width: 14px; height: 14px; }
+.qkc-clear-icon svg { width: 100%; height: 100%; }
 .qkc-btn {
   font: inherit;
   font-size: 13px;
@@ -865,6 +871,7 @@ window.__ModuleLoader__.load({
   background: var(--dsw-alias-state-business-primary);
   border-color: transparent;
 }
+.qkc-btn[data-variant="outline"] { display: inline-flex; align-items: center; gap: 5px; background: transparent; }
 .qkc-btn:disabled { opacity: 0.45; cursor: default; }
 .qkc-list { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 22px var(--qkc-inset); }
 .qkc-transcript { min-height: 100%; display: flex; flex-direction: column; gap: 22px; }
