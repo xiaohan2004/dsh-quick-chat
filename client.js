@@ -21,6 +21,7 @@ window.__ModuleLoader__.load({
 
     const NS = 'dshQuickChat';
     const PANEL_ID = 'dsh-quick-chat';
+    const MODEL_SLOT = 'conversation.input.model';
     const CHAT_URL = '/dsh-quick-chat-api/chat';
     const CATALOG_URL = '/dsh-quick-chat-api/catalog';
     const EFFORTS_URL = '/dsh-quick-chat-api/efforts';
@@ -156,6 +157,11 @@ window.__ModuleLoader__.load({
     async function loadEfforts() {
       const route = currentRoute();
       const key = route ? route.join('|||') : '';
+      if (chat.effortsRequestedKey !== key) {
+        chat.effort = null;
+        chat.defaultEffort = null;
+        chat.efforts = null;
+      }
       chat.effortsRequestedKey = key;
       if (!route) { chat.efforts = null; chat.notify(); return; }
       try {
@@ -618,7 +624,7 @@ window.__ModuleLoader__.load({
     function ThinkingPicker({ t }) {
       const route = currentRoute();
       if (!route) return null;
-      if (chat.efforts === null) {
+      if (chat.efforts === null || chat.effortsRequestedKey !== route.join('|||')) {
         return h('span', { className: 'qkc-model qkc-model-loading' }, `${t('effort')}…`);
       }
       // "Default" names the level it actually resolves to, so an unset picker
@@ -648,7 +654,71 @@ window.__ModuleLoader__.load({
       }, options);
     }
 
-    function DshQuickChatPanel({ t }) {
+    /** Feed DSH's model menu a local directory, without invoking its session-bound selector. */
+    function QuickChatModelMenu({ component: NativeModelPicker, modelText, resolveText }) {
+      const route = currentRoute();
+      const [currentProvider, currentModel] = route ?? [];
+      const { catalog, catalogFailed } = chat;
+      const currentEfforts = route?.join('|||') === chat.effortsRequestedKey;
+      const effort = currentEfforts ? chat.effort : null;
+      const efforts = currentEfforts ? chat.efforts : null;
+      const groups = React.useMemo(() => {
+        const providers = (catalog?.providers ?? []).map(provider => ({
+          id: provider.id,
+          name: provider.name || provider.id,
+          models: provider.models.map(model => ({ id: model.id, name: model.name || model.id })),
+        }));
+        if (currentProvider && currentModel) {
+          let group = providers.find(provider => provider.id === currentProvider);
+          if (!group) {
+            group = { id: currentProvider, name: currentProvider, models: [] };
+            providers.unshift(group);
+          }
+          let model = group.models.find(entry => entry.id === currentModel);
+          if (!model) {
+            model = { id: currentModel, name: currentModel };
+            group.models.unshift(model);
+          }
+          // An unset effort stays on the app/provider default as its settings change.
+          if (efforts?.length) model.reasoning = { efforts };
+        }
+        return providers;
+      }, [catalog, currentProvider, currentModel, efforts]);
+      const directory = React.useMemo(() => {
+        const snapshot = {
+          groups,
+          current: currentProvider && currentModel
+            ? { provider: currentProvider, model: currentModel, reasoningEffort: effort ?? undefined }
+            : null,
+          pending: null,
+          failures: [],
+          status: catalog || catalogFailed ? 'ready' : 'loading',
+          error: null,
+        };
+        return { getSnapshot: () => snapshot, subscribe: () => () => {} };
+      }, [groups, currentProvider, currentModel, effort, catalog, catalogFailed]);
+      const select = React.useCallback(async ({ provider, model, reasoningEffort }) => {
+        const defaultModel = chat.catalog?.default;
+        const followDefault = defaultModel?.provider === provider && defaultModel?.model === model;
+        chat.provider = followDefault ? null : provider;
+        chat.model = followDefault ? null : model;
+        chat.effort = reasoningEffort ?? null;
+        chat.notify();
+        return { ok: true, value: undefined };
+      }, []);
+      return h(NativeModelPicker, {
+        available: true,
+        locked: chat.streaming,
+        directory,
+        t: modelText,
+        resolveText,
+        load: refreshFromHost,
+        select,
+        renderSlot: (_name, _props, options) => options?.fallback ?? null,
+      });
+    }
+
+    function DshQuickChatPanel({ t, getModelMenu, modelText, resolveText }) {
       const [, force] = React.useReducer((x) => x + 1, 0);
       const listRef = React.useRef(null);
       const inputRef = React.useRef(null);
@@ -670,12 +740,6 @@ window.__ModuleLoader__.load({
       const routeKey = currentRoute()?.join('|||') ?? '';
       React.useEffect(() => {
         loadEfforts();
-      }, [routeKey]);
-      // A pick made for one model must not leak into the next: drop the effort
-      // when the selected route changes (the loader re-validates afterwards).
-      React.useEffect(() => {
-        chat.effort = null;
-        chat.defaultEffort = null;
       }, [routeKey]);
       React.useEffect(() => {
         if (pinnedRef.current && listRef.current) {
@@ -707,12 +771,15 @@ window.__ModuleLoader__.load({
 
       const rows = chat.messages.map((message, index) =>
         h(MessageRow, { key: index, message, t }));
+      const nativeModelMenu = getModelMenu();
+      const picker = nativeModelMenu
+        ? h(QuickChatModelMenu, { component: nativeModelMenu, modelText, resolveText })
+        : [h(ModelPicker, { key: 'model', t }), h(ThinkingPicker, { key: 'effort', t })];
 
       return h('section', { className: 'qkc-panel', 'aria-label': t('title') },
         h('header', { className: 'qkc-header' },
           h('div', { className: 'qkc-header-inner qkc-content-width' },
             h('h2', { className: 'qkc-title' }, t('title')),
-            h('div', { className: 'qkc-pickers' }, h(ModelPicker, { t }), h(ThinkingPicker, { t })),
             h(ChatButton, {
               className: 'qkc-clear', onClick: () => { chat.clear(); focusInput(); },
               disabled: chat.messages.length === 0,
@@ -738,6 +805,7 @@ window.__ModuleLoader__.load({
               rows: 2,
             }),
             h('div', { className: 'qkc-composer-actions' },
+              h('div', { className: 'qkc-pickers' }, picker),
               h('span', { className: 'qkc-hint' }, t('hint')),
               chat.streaming
                 ? h(ChatButton, {
@@ -857,10 +925,10 @@ window.__ModuleLoader__.load({
   line-height: 22px;
 }
 .qkc-input::placeholder { color: var(--dsw-alias-label-secondary); }
-.qkc-composer-actions { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-top: 6px; }
+.qkc-composer-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; margin-top: 6px; }
 .qkc-send, .qkc-stop { flex-shrink: 0; white-space: nowrap; }
 .qkc-stop { color: var(--dsw-alias-state-error-primary); }
-.qkc-hint { font-size: 11px; line-height: 16px; color: var(--dsw-alias-label-secondary); }
+.qkc-hint { flex: 1; min-width: 0; margin-inline-start: auto; text-align: end; font-size: 11px; line-height: 16px; color: var(--dsw-alias-label-secondary); }
 .qkc-select {
   min-height: 28px;
   max-width: min(100%, 260px);
@@ -915,6 +983,9 @@ window.__ModuleLoader__.load({
         ctx.effect(() => ctx.locale.register(NS, 'en', dictEn), 'dsh-quick-chat: dict en');
         ctx.effect(() => ctx.locale.register(NS, 'zh', dictZh), 'dsh-quick-chat: dict zh');
         const t = ctx.locale.bind(NS);
+        const getModelMenu = () => ctx.slots.entries?.(MODEL_SLOT)
+          .find(entry => entry.locale === 'model' || entry.options?.locale === 'model')?.component;
+        ctx.effect(() => ctx.slots.subscribe?.(MODEL_SLOT, () => chat.notify()), 'dsh-quick-chat: model menu');
         // A locale switch re-renders any open panel through the store's notify.
         ctx.effect(() => ctx.locale.subscribe(() => { chat.notify(); }), 'dsh-quick-chat: locale sync');
 
@@ -943,7 +1014,10 @@ window.__ModuleLoader__.load({
           name: 'main',
           key: PANEL_ID,
           locale: NS,
-          inject: () => ({ t }),
+          inject: () => ({
+            t, getModelMenu, modelText: ctx.locale.bind('model'),
+            resolveText: text => ctx.locale.resolveText?.(text) ?? text,
+          }),
         }, DshQuickChatPanel)), 'dsh-quick-chat: main panel');
 
         ctx.effect(() => ctx.slots.inject('sidebar.panellist', () => ctx.slots.register({
