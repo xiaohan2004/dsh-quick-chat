@@ -805,15 +805,16 @@ window.__ModuleLoader__.load({
               rows: 2,
             }),
             h('div', { className: 'qkc-composer-actions' },
-              h('div', { className: 'qkc-pickers' }, picker),
               h('span', { className: 'qkc-hint' }, t('hint')),
-              chat.streaming
-                ? h(ChatButton, {
-                  className: 'qkc-stop', onClick: () => { stopStreaming(); focusInput(); },
-                }, t('stop'))
-                : h(ChatButton, {
-                  className: 'qkc-send', variant: 'primary', onClick: submit, disabled: draft.trim() === '',
-                }, t('send'))))));
+              h('div', { className: 'qkc-send-controls' },
+                h('div', { className: 'qkc-pickers' }, picker),
+                chat.streaming
+                  ? h(ChatButton, {
+                    className: 'qkc-stop', onClick: () => { stopStreaming(); focusInput(); },
+                  }, t('stop'))
+                  : h(ChatButton, {
+                    className: 'qkc-send', variant: 'primary', onClick: submit, disabled: draft.trim() === '',
+                  }, t('send')))))));
     }
 
     const PanelIcon = function PanelIcon({ size }) {
@@ -926,9 +927,10 @@ window.__ModuleLoader__.load({
 }
 .qkc-input::placeholder { color: var(--dsw-alias-label-secondary); }
 .qkc-composer-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; margin-top: 6px; }
+.qkc-send-controls { display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: 6px 10px; max-width: 100%; margin-inline-start: auto; }
 .qkc-send, .qkc-stop { flex-shrink: 0; white-space: nowrap; }
 .qkc-stop { color: var(--dsw-alias-state-error-primary); }
-.qkc-hint { flex: 1; min-width: 0; margin-inline-start: auto; text-align: end; font-size: 11px; line-height: 16px; color: var(--dsw-alias-label-secondary); }
+.qkc-hint { flex: 1 1 140px; min-width: 0; font-size: 11px; line-height: 16px; color: var(--dsw-alias-label-secondary); }
 .qkc-select {
   min-height: 28px;
   max-width: min(100%, 260px);
