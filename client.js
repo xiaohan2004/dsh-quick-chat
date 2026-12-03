@@ -27,8 +27,10 @@ window.__ModuleLoader__.load({
     const CHAT_URL = '/dsh-quick-chat-api/chat';
     const CATALOG_URL = '/dsh-quick-chat-api/catalog';
     const EFFORTS_URL = '/dsh-quick-chat-api/efforts';
+    const TOOLS_URL = '/dsh-quick-chat-api/tools';
     const EVENTS_URL = '/dsh-quick-chat-api/events';
     const MAX_REQUEST_MESSAGES = 60;
+    const MAX_SELECTED_TOOLS = 40;
 
     const dictEn = {
       panel: 'Quick chat',
@@ -54,6 +56,22 @@ window.__ModuleLoader__.load({
       effort: 'Thinking',
       defaultEffort: 'Default',
       effortHint: 'Thinking mode for this conversation; "Default" follows the app or the model\'s own default.',
+      tools: 'Tools',
+      webSearch: 'Web search',
+      toolSearch: 'Filter tools…',
+      toolLoading: 'Loading tools…',
+      toolLoadFailed: 'Could not load tools.',
+      toolEmpty: 'No matching tools.',
+      toolNeedsSession: 'Requires a regular DSH session',
+      toolNeedsApproval: 'Enable in Quick chat plugin settings',
+      toolUnregistered: 'Tool is no longer registered',
+      searchUnavailable: 'Search is unavailable for this model',
+      toolRunning: 'Running',
+      toolFinished: 'Finished',
+      toolFailed: 'Failed',
+      toolStopped: 'Stopped',
+      toolUnavailable: 'Unavailable',
+      toolSources: 'Sources',
     };
     const dictZh = {
       panel: '临时对话',
@@ -79,6 +97,22 @@ window.__ModuleLoader__.load({
       effort: '思考',
       defaultEffort: '默认',
       effortHint: '本次对话的思考模式；「默认」跟随应用设置或模型自身的默认值。',
+      tools: '工具',
+      webSearch: '网页搜索',
+      toolSearch: '筛选工具…',
+      toolLoading: '正在加载工具…',
+      toolLoadFailed: '工具目录加载失败。',
+      toolEmpty: '没有匹配的工具。',
+      toolNeedsSession: '需要正式 DSH 会话',
+      toolNeedsApproval: '请在临时对话插件设置中允许',
+      toolUnregistered: '工具已取消注册',
+      searchUnavailable: '所选模型的搜索服务不可用',
+      toolRunning: '运行中',
+      toolFinished: '已完成',
+      toolFailed: '失败',
+      toolStopped: '已停止',
+      toolUnavailable: '不可用',
+      toolSources: '来源',
     };
 
     /** Module-scoped ephemeral store: survives panel unmount, dies with the page. */
@@ -100,8 +134,12 @@ window.__ModuleLoader__.load({
       /** Explicit reasoning-effort pick; null follows the route default. */
       effort: null,
       effortsRequestedKey: null,
+      tools: null,
+      toolsFailed: false,
+      toolsRequest: 0,
+      enabledTools: new Set(),
       /** Live invalidation stream from the Host half. */
-      eventsSource: null,
+      eventsController: null,
       eventsTimer: null,
       eventsRetry: 0,
       subscribe(listener) {
@@ -114,15 +152,17 @@ window.__ModuleLoader__.load({
       clear() {
         if (this.controller) { this.controller.abort(); this.controller = null; }
         this.messages = [];
+        this.enabledTools.clear();
         this.streaming = false;
         this.notify();
       },
     };
 
     function historyForRequest() {
-      return chat.messages
+      const recent = chat.messages
         .filter((m) => (m.role === 'user' || m.role === 'assistant') && m.text && !m.error)
-        .slice(-MAX_REQUEST_MESSAGES)
+        .slice(-MAX_REQUEST_MESSAGES);
+      return recent.slice(recent.findIndex((m) => m.role === 'user'))
         .map((m) => ({ role: m.role, text: m.text }));
     }
 
@@ -153,6 +193,29 @@ window.__ModuleLoader__.load({
         return [catalog.default.provider, catalog.default.model];
       }
       return null;
+    }
+
+    async function loadTools() {
+      const request = ++chat.toolsRequest;
+      const [provider] = currentRoute() ?? [];
+      try {
+        const query = provider ? `?provider=${encodeURIComponent(provider)}` : '';
+        const res = await fetch(TOOLS_URL + query);
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const { tools } = await res.json();
+        if (request !== chat.toolsRequest) return;
+        chat.tools = tools.sort((left, right) =>
+          Number(Boolean(left.unavailable)) - Number(Boolean(right.unavailable)) || left.name.localeCompare(right.name));
+        for (const name of chat.enabledTools) {
+          if (!tools.some(tool => tool.name === name && tool.unavailable !== 'toolNeedsApproval'
+            && tool.unavailable !== 'toolNeedsSession')) chat.enabledTools.delete(name);
+        }
+        chat.toolsFailed = false;
+      } catch {
+        if (request !== chat.toolsRequest) return;
+        chat.toolsFailed = true;
+      }
+      chat.notify();
     }
 
     /** Load the selected route's reasoning efforts once per route change. */
@@ -191,7 +254,7 @@ window.__ModuleLoader__.load({
     /** Reload everything the DSH configuration shapes, keeping best-known values on failure. */
     async function refreshFromHost() {
       await loadCatalog();
-      await loadEfforts();
+      await Promise.all([loadEfforts(), loadTools()]);
     }
 
     /** Reopen the invalidation stream after a drop, backing off to a steady retry. */
@@ -210,46 +273,72 @@ window.__ModuleLoader__.load({
      * settings change pushes one event, and the open panel reloads the model
      * catalog and the current route's thinking modes without a page refresh.
      */
-    function connectEvents() {
-      if (chat.eventsSource) return;
-      if (typeof EventSource !== 'function') { scheduleEventsReconnect(); return; }
-      let source;
+    async function connectEvents() {
+      if (chat.eventsController) return;
+      const controller = new AbortController();
+      chat.eventsController = controller;
       try {
-        source = new EventSource(EVENTS_URL);
-      } catch {
-        scheduleEventsReconnect();
-        return;
+        const res = await fetch(EVENTS_URL, { signal: controller.signal });
+        if (!res.ok) return;
+        for await (const event of readEvents(res)) {
+          if (event.type === 'ready') {
+            chat.eventsRetry = 0;
+            void loadTools();
+          } else if (event.type === 'invalidate') {
+            if (event.reason === 'tools') void loadTools();
+            else void refreshFromHost();
+          }
+        }
+      } catch { /* Reconnect after a dropped stream. */ }
+      finally {
+        if (chat.eventsController === controller) {
+          chat.eventsController = null;
+          scheduleEventsReconnect();
+        }
       }
-      chat.eventsSource = source;
-      // Frames are written as bare `data:` lines, so they all arrive as the
-      // default `message` event; the payload's `type` selects the handling.
-      source.onmessage = (event) => {
-        let payload;
-        try { payload = JSON.parse(event.data); } catch { return; }
-        if (!payload || typeof payload !== 'object') return;
-        if (payload.type === 'ready') { chat.eventsRetry = 0; return; }
-        if (payload.type === 'invalidate') void refreshFromHost();
-      };
-      source.onerror = () => {
-        // EventSource reconnects by itself while CONNECTING; a CLOSED stream
-        // means it gave up, so this side owns the retry.
-        if (source.readyState !== 2 /* CLOSED */) return;
-        if (chat.eventsSource === source) chat.eventsSource = null;
-        scheduleEventsReconnect();
-      };
     }
 
     /** Detach the stream and any pending retry; used when the plugin unloads. */
     function closeEvents() {
       if (chat.eventsTimer !== null) { clearTimeout(chat.eventsTimer); chat.eventsTimer = null; }
-      if (chat.eventsSource) { chat.eventsSource.close(); chat.eventsSource = null; }
+      const controller = chat.eventsController;
+      chat.eventsController = null;
+      controller?.abort();
+    }
+
+    async function* readEvents(response) {
+      if (!response.body) return;
+      const reader = response.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = '';
+      try {
+        for (;;) {
+          const { done, value } = await reader.read();
+          if (done) return;
+          buffer += decoder.decode(value, { stream: true });
+          let split;
+          while ((split = buffer.indexOf('\n\n')) >= 0) {
+            const frame = buffer.slice(0, split);
+            buffer = buffer.slice(split + 2);
+            if (!frame.startsWith('data: ')) continue;
+            let event;
+            try { event = JSON.parse(frame.slice(6)); } catch { continue; }
+            if (event && typeof event === 'object') yield event;
+          }
+        }
+      } finally {
+        await reader.cancel().catch(() => {});
+        reader.releaseLock();
+      }
     }
 
     async function sendMessage(text) {
       const content = text.trim();
       if (!content || chat.streaming) return;
       chat.messages.push({ role: 'user', text: content });
-      const turn = { role: 'assistant', text: '', reasoning: '', error: null, running: true, reasoningManual: undefined };
+      const turn = {
+        role: 'assistant', text: '', reasoning: '', error: null, running: true, reasoningManual: undefined, tools: new Map(),
+      };
       chat.messages.push(turn);
       chat.streaming = true;
       chat.notify();
@@ -277,6 +366,7 @@ window.__ModuleLoader__.load({
             messages: historyForRequest(),
             ...(chat.provider && chat.model ? { provider: chat.provider, model: chat.model } : {}),
             ...(chat.effort ? { reasoningEffort: chat.effort } : {}),
+            ...(chat.enabledTools.size > 0 ? { tools: [...chat.enabledTools] } : {}),
           }),
           signal: controller.signal,
         });
@@ -289,35 +379,22 @@ window.__ModuleLoader__.load({
           patch((m) => { m.error = message; });
           return;
         }
-        const reader = res.body.getReader();
-        const decoder = new TextDecoder();
-        let buffer = '';
-        for (;;) {
-          const { done, value } = await reader.read();
-          if (done) break;
-          buffer += decoder.decode(value, { stream: true });
-          let split;
-          while ((split = buffer.indexOf('\n\n')) >= 0) {
-            const frame = buffer.slice(0, split);
-            buffer = buffer.slice(split + 2);
-            for (const line of frame.split('\n')) {
-              if (!line.startsWith('data: ')) continue;
-              let event;
-              try { event = JSON.parse(line.slice(6)); } catch { continue; }
-              if (event.type === 'meta') {
-                patch((m) => { m.meta = { provider: event.provider, model: event.model, contextWindow: event.contextWindow }; });
-              } else if (event.type === 'delta') {
-                patch((m) => { m.text += event.text; });
-              } else if (event.type === 'reasoning') {
-                patch((m) => { m.reasoning += event.text; });
-              } else if (event.type === 'usage') {
-                patch((m) => { m.usage = event.usage; });
-              } else if (event.type === 'error') {
-                patch((m) => { m.error = event.message; });
-              } else if (event.type === 'done') {
-                patch((m) => { m.elapsedMs = event.elapsedMs; });
-              }
-            }
+        for await (const event of readEvents(res)) {
+          if (event.type === 'meta') {
+            patch((m) => { m.meta = { provider: event.provider, model: event.model, contextWindow: event.contextWindow }; });
+          } else if (event.type === 'delta') {
+            patch((m) => { m.text += event.text; });
+          } else if (event.type === 'reasoning') {
+            patch((m) => { m.reasoning += event.text; });
+          } else if (event.type === 'usage') {
+            patch((m) => { m.usage = event.usage; m.modelMs = event.modelMs; });
+          } else if (event.type === 'tool-start' || event.type === 'tool-result' || event.type === 'tool-unavailable') {
+            const key = event.type === 'tool-unavailable' ? `unavailable:${event.name}` : event.id;
+            patch((m) => { m.tools.set(key, event); });
+          } else if (event.type === 'error') {
+            patch((m) => { m.error = event.message; });
+          } else if (event.type === 'done') {
+            patch((m) => { m.elapsedMs = event.elapsedMs; });
           }
         }
       } catch (error) {
@@ -326,8 +403,10 @@ window.__ModuleLoader__.load({
         }
       } finally {
         patch((m) => { m.running = false; });
-        chat.streaming = false;
-        if (chat.controller === controller) chat.controller = null;
+        if (chat.controller === controller) {
+          chat.streaming = false;
+          chat.controller = null;
+        }
         chat.notify();
       }
     }
@@ -495,10 +574,7 @@ window.__ModuleLoader__.load({
       const usage = message.usage;
       const parts = [];
       if (usage) {
-        // "Context" is the true request prompt size: all input tokens,
-        // cached ones included. It grows monotonically as the conversation
-        // gains turns (output/reasoning tokens never re-enter history, so
-        // counting them here made the number swing back down).
+        // Use the latest model step for its input size and the whole turn for output.
         const prompt = usage.inputTokens + (usage.cacheReadTokens ?? 0) + (usage.cacheWriteTokens ?? 0);
         if (prompt > 0) {
           parts.push(message.meta?.contextWindow
@@ -523,8 +599,9 @@ window.__ModuleLoader__.load({
           parts.push(`${t('out')} ${formatTokens(visible)}`);
           parts.push(`${t('reasoningOut')} ${formatTokens(reasoning)}`);
         }
-        if (usage.outputTokens > 0 && message.elapsedMs > 0) {
-          parts.push(`${(usage.outputTokens / message.elapsedMs * 1000).toFixed(1)} tok/s`);
+        const modelMs = message.modelMs ?? message.elapsedMs;
+        if (usage.outputTokens > 0 && modelMs > 0) {
+          parts.push(`${(usage.outputTokens / modelMs * 1000).toFixed(1)} tok/s`);
         }
         const cached = usage.cacheReadTokens;
         if (cached !== undefined) {
@@ -548,9 +625,28 @@ window.__ModuleLoader__.load({
       if (message.role === 'assistant') {
         children.push(h('div', { key: 'byline', className: 'qkc-byline' }, t('assistant')));
         children.push(h(ReasoningSection, { key: 'reasoning', message, t }));
+        for (const [key, tool] of message.tools) {
+          const state = tool.type === 'tool-unavailable' ? 'toolUnavailable'
+            : tool.type === 'tool-start' ? (message.running ? 'toolRunning' : 'toolStopped')
+              : (tool.isError ? 'toolFailed' : 'toolFinished');
+          const heading = [
+            h('span', { key: 'name', className: 'qkc-tool-name' }, tool.name === 'web_search' ? t('webSearch') : tool.name),
+            h('span', { key: 'state', className: 'qkc-tool-state' }, t(state)),
+          ];
+          const detail = tool.reason ? t(tool.reason) : tool.preview;
+          children.push(detail || tool.sources?.length
+            ? h('details', { key, className: 'qkc-tool-card', 'data-state': state },
+              h('summary', null, heading),
+              detail ? h('div', { className: 'qkc-tool-preview' }, detail) : null,
+              tool.sources?.length ? h('ul', { className: 'qkc-tool-sources', 'aria-label': t('toolSources') },
+                tool.sources.map(source => h('li', { key: source.url },
+                  h('a', { href: source.url, target: '_blank', rel: 'noopener noreferrer' }, source.title)))) : null)
+            : h('div', { key, className: 'qkc-tool-card', 'data-state': state, role: 'status' }, heading));
+        }
         children.push(h('div', { key: 'text', className: 'qkc-text' },
           message.text ? renderMarkdownSafe(message.text)
-            : (message.running && !message.reasoning ? h('span', { className: 'qkc-pending' }, t('thinking')) : null)));
+            : (message.running && !message.reasoning && message.tools.size === 0
+              ? h('span', { className: 'qkc-pending' }, t('thinking')) : null)));
         if (message.error) {
           children.push(h('div', { key: 'error', className: 'qkc-error' }, `${t('errorPrefix')}: ${message.error}`));
         }
@@ -614,12 +710,83 @@ window.__ModuleLoader__.load({
         `${option.provider} · ${option.model}`)));
     }
 
-    function ChatButton({ className, variant = 'ghost', disabled, onClick, children }) {
+    function ChatButton({ className, variant = 'ghost', children, ...props }) {
       return Button
-        ? h(Button, { className, type: 'button', size: 'sm', variant, disabled, onClick }, children)
+        ? h(Button, { className, type: 'button', size: 'sm', variant, ...props }, children)
         : h('button', {
-          className: 'qkc-btn ' + className, type: 'button', 'data-variant': variant, disabled, onClick,
+          className: 'qkc-btn ' + className, type: 'button', 'data-variant': variant, ...props,
         }, children);
+    }
+
+    function ToolPicker({ t }) {
+      const [open, setOpen] = React.useState(false);
+      const [filter, setFilter] = React.useState('');
+      const root = React.useRef(null);
+      const search = React.useRef(null);
+      const dialogId = React.useId();
+      React.useEffect(() => {
+        if (!open) return;
+        search.current?.focus();
+        const dismiss = (event) => {
+          if (!root.current?.contains(event.target)) setOpen(false);
+        };
+        document.addEventListener('pointerdown', dismiss);
+        return () => document.removeEventListener('pointerdown', dismiss);
+      }, [open]);
+      React.useEffect(() => {
+        if (chat.streaming) setOpen(false);
+      }, [chat.streaming]);
+
+      const enabled = chat.tools?.filter(tool => !tool.unavailable && chat.enabledTools.has(tool.name)).length ?? 0;
+      const query = filter.trim().toLowerCase();
+      const matches = chat.tools?.filter(tool => {
+        const label = tool.name === 'web_search' ? t('webSearch') : '';
+        return `${label} ${tool.name} ${tool.description}`.toLowerCase().includes(query);
+      }) ?? [];
+      const list = matches.length > 0 ? matches.map(tool => {
+        const checked = chat.enabledTools.has(tool.name);
+        return h('label', { key: tool.name, className: 'qkc-tool-option' },
+          h('input', {
+            type: 'checkbox', checked,
+            disabled: !checked && (Boolean(tool.unavailable) || chat.enabledTools.size >= MAX_SELECTED_TOOLS),
+            onChange: (event) => {
+              if (event.target.checked) chat.enabledTools.add(tool.name);
+              else chat.enabledTools.delete(tool.name);
+              chat.notify();
+            },
+          }),
+          h('span', { className: 'qkc-tool-option-text' },
+            h('span', { className: 'qkc-tool-name' }, tool.name === 'web_search'
+              ? `${t('webSearch')} · ${tool.name}` : tool.name),
+            tool.description ? h('span', { className: 'qkc-tool-description', title: tool.description }, tool.description) : null,
+            tool.unavailable ? h('span', { className: 'qkc-tool-state' }, t(tool.unavailable)) : null));
+      }) : h('p', { className: 'qkc-tool-placeholder' },
+        t(chat.toolsFailed ? 'toolLoadFailed' : (chat.tools ? 'toolEmpty' : 'toolLoading')));
+
+      return h('div', {
+        ref: root, className: 'qkc-tools',
+        onKeyDown: (event) => {
+          if (event.key !== 'Escape' || !open) return;
+          event.stopPropagation();
+          setOpen(false);
+          root.current?.querySelector('button')?.focus();
+        },
+      },
+      h(ChatButton, {
+        className: 'qkc-tools-trigger', variant: 'outline', disabled: chat.streaming,
+        'aria-expanded': open, 'aria-controls': dialogId, 'aria-haspopup': 'dialog',
+        onClick: () => {
+          if (!open) { setFilter(''); void loadTools(); }
+          setOpen(!open);
+        },
+      }, enabled > 0 ? `${t('tools')} · ${enabled}` : t('tools')),
+      open ? h('div', { className: 'qkc-tools-popover', id: dialogId, role: 'dialog', 'aria-label': t('tools') },
+        h('input', {
+          ref: search, type: 'search', className: 'qkc-tool-filter', value: filter,
+          placeholder: t('toolSearch'), 'aria-label': t('toolSearch'),
+          onChange: event => setFilter(event.target.value),
+        }),
+        h('div', { className: 'qkc-tools-list' }, list)) : null);
     }
 
     /** Reasoning-effort picker; hidden until the route's efforts are known. */
@@ -742,6 +909,7 @@ window.__ModuleLoader__.load({
       const routeKey = currentRoute()?.join('|||') ?? '';
       React.useEffect(() => {
         loadEfforts();
+        void loadTools();
       }, [routeKey]);
       React.useEffect(() => {
         if (pinnedRef.current && listRef.current) {
@@ -784,7 +952,7 @@ window.__ModuleLoader__.load({
             h('h2', { className: 'qkc-title' }, t('title')),
             h(ChatButton, {
               className: 'qkc-clear', variant: 'outline', onClick: () => { chat.clear(); focusInput(); },
-              disabled: chat.messages.length === 0,
+              disabled: chat.messages.length === 0 && chat.enabledTools.size === 0,
             },
             h('span', { className: 'qkc-clear-icon', 'aria-hidden': true }, PlusIcon ? h(PlusIcon) : '+'),
             t('clear')))),
@@ -811,6 +979,7 @@ window.__ModuleLoader__.load({
             h('div', { className: 'qkc-composer-actions' },
               h('span', { className: 'qkc-hint' }, t('hint')),
               h('div', { className: 'qkc-send-controls' },
+                h(ToolPicker, { t }),
                 h('div', { className: 'qkc-pickers' }, picker),
                 chat.streaming
                   ? h(ChatButton, {
@@ -906,6 +1075,7 @@ window.__ModuleLoader__.load({
 .qkc-empty-copy { margin: 8px 0 0; font-size: 13px; line-height: 1.6; color: var(--dsw-alias-label-secondary); }
 .qkc-footer { padding: 0 var(--qkc-inset) 18px; }
 .qkc-composer {
+  position: relative;
   padding: 10px 12px 8px;
   border: 1px solid var(--dsw-alias-border-l2);
   border-radius: 14px;
@@ -936,6 +1106,51 @@ window.__ModuleLoader__.load({
 .qkc-composer-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; margin-top: 6px; }
 .qkc-send-controls { display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: 6px 10px; max-width: 100%; margin-inline-start: auto; }
 .qkc-send, .qkc-stop { flex-shrink: 0; white-space: nowrap; }
+.qkc-tools-trigger { white-space: nowrap; }
+.qkc-tools-popover {
+  position: absolute;
+  inset-inline-end: 0;
+  bottom: calc(100% + 8px);
+  z-index: 6;
+  display: grid;
+  gap: 6px;
+  width: min(350px, 100%);
+  box-sizing: border-box;
+  padding: 8px;
+  border: 1px solid var(--dsw-alias-border-l2);
+  border-radius: 12px;
+  background: var(--dsw-alias-bg-layer-1);
+  box-shadow: 0 6px 24px color-mix(in srgb, var(--dsw-alias-label-primary) 14%, transparent);
+}
+.qkc-tool-filter {
+  width: 100%;
+  min-height: 32px;
+  box-sizing: border-box;
+  padding: 4px 8px;
+  border: 1px solid var(--dsw-alias-border-l2);
+  border-radius: 7px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-size: 12px;
+}
+.qkc-tools-list { max-height: min(245px, 38vh); overflow-y: auto; overscroll-behavior: contain; }
+.qkc-tool-option { display: flex; align-items: start; gap: 8px; padding: 7px 6px; border-radius: 6px; }
+.qkc-tool-option:hover { background: color-mix(in srgb, var(--dsw-alias-label-primary) 6%, transparent); }
+.qkc-tool-option input { margin: 2px 0 0; accent-color: var(--dsw-alias-state-business-primary); }
+.qkc-tool-option-text { display: grid; min-width: 0; gap: 2px; }
+.qkc-tool-name { font-size: 12px; font-weight: 600; overflow-wrap: anywhere; }
+.qkc-tool-description, .qkc-tool-state, .qkc-tool-placeholder { font-size: 11px; color: var(--dsw-alias-label-secondary); }
+.qkc-tool-description { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.qkc-tool-placeholder { margin: 8px 6px; }
+.qkc-tool-card { padding: 5px 8px; margin-bottom: 6px; border: 1px solid var(--dsw-alias-border-l2); border-radius: 7px; }
+.qkc-tool-card:not(details) { display: flex; align-items: baseline; gap: 8px; }
+.qkc-tool-card summary { cursor: pointer; }
+.qkc-tool-card summary .qkc-tool-state { margin-inline-start: 8px; }
+.qkc-tool-card[data-state="toolFailed"] .qkc-tool-state { color: var(--dsw-alias-state-error-primary); }
+.qkc-tool-preview { max-height: 126px; overflow-y: auto; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 12px; }
+.qkc-tool-sources { margin-block: 6px 2px; padding-inline-start: 20px; font-size: 12px; overflow-wrap: anywhere; }
+.qkc-tool-sources a { color: var(--dsw-alias-state-business-primary); }
 .qkc-stop { color: var(--dsw-alias-state-error-primary); }
 .qkc-hint { flex: 1 1 140px; min-width: 0; font-size: 11px; line-height: 16px; color: var(--dsw-alias-label-secondary); }
 .qkc-select {

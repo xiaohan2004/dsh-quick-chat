@@ -11,6 +11,8 @@ chatbot window backed by the app's default model selection.
   draft your next message while the answer streams.
 - **Model and reasoning**: use the DSH model menu below the input. Both
   follow the app defaults and can be adjusted for the current quick chat.
+- **Tools**: use the picker next to the model menu to enable individual tools
+  for this chat. Expand a tool card to see the result and search sources.
 - **Live configuration sync**: changing the default model, the model list, or a
   reasoning effort in DSH updates an already-open panel immediately, with no
   page refresh.
@@ -20,24 +22,31 @@ chatbot window backed by the app's default model selection.
   blocks, lists, tables, quotes, and links.
 - **Token stats** under each answer: context tokens (with the model's window
   when known), tok/s, cache-hit rate, and elapsed time.
-- **New chat** resets the conversation instantly.
-- **Stop** cancels an in-flight answer; the upstream model call is aborted too.
+- **New chat** clears the conversation and turns off its tools.
+- **Stop** cancels the model request and signals active tools to stop.
 
-## What it deliberately does not do
+## Tool settings
 
-- No Session is created and nothing appears in the sidebar session list.
-- No conversation log, file, cache, or database entry is written anywhere.
-  The history lives in the page's memory and dies when you close or refresh
-  the page (or quit the app).
-- No tools, no workspace access: the model receives only your chat text.
+The picker follows DSH's global tool registry, including registered plugin and
+MCP tools. Tools start off. `web_search` becomes selectable when the model has
+a configured DSH search service. To make another tool selectable, add its
+registered name to the plugin's `standaloneTools` setting. Add tools that can
+run without a session, workspace, or approval UI.
+
+## Conversation data
+
+The plugin keeps chat history in the current page's memory without creating a
+DSH session or writing transcripts to disk. The page clears when you reload
+or close it. Enabled tools and external services handle data according to
+their own behavior.
 
 ## How it works
 
 The browser half keeps the conversation in memory and POSTs it to a small
 SSE route that this bundle registers on the app's local web server; the Host
 half forwards each request to the selected model through the `llm` service
-and streams the answer, usage facts, and timing back. The Host half is
-stateless.
+and streams tool status, the answer, usage, and timing back. Raw tool calls
+and results stay in the current turn. Later turns reuse the chat text.
 
 ## Notes and limits
 
@@ -46,5 +55,7 @@ stateless.
 - Very long conversations are trimmed to the most recent 60 messages per
   request; the visible transcript keeps everything until you close the page.
 - The model catalog is cached in memory for 30 seconds.
+- Quick chat executes up to five tool calls per turn and supports text
+  results and search sources.
 - The chat route is served by the app's local server and only accepts
   requests from the app's own origin.
