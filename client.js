@@ -19,6 +19,7 @@ window.__ModuleLoader__.load({
     try { ui = require('@deepseek-ai/dsh-client-ui-primitives'); }
     catch { /* Use the themed HTML button on hosts without shared controls. */ }
     const Button = ui?.Button;
+    const Switch = ui?.Switch;
     const PlusIcon = ui?.IconPlusOutlineRegular;
 
     const NS = 'dshQuickChat';
@@ -63,7 +64,7 @@ window.__ModuleLoader__.load({
       toolLoadFailed: 'Could not load tools.',
       toolEmpty: 'No matching tools.',
       toolNeedsSession: 'Requires a regular DSH session',
-      toolNeedsApproval: 'Enable in Quick chat plugin settings',
+      toolNeedsApproval: 'Allow in Settings → Quick chat',
       toolUnregistered: 'Tool is no longer registered',
       searchUnavailable: 'Search is unavailable for this model',
       toolRunning: 'Running',
@@ -72,6 +73,17 @@ window.__ModuleLoader__.load({
       toolStopped: 'Stopped',
       toolUnavailable: 'Unavailable',
       toolSources: 'Sources',
+      settingsHelp: 'Choose which tools can be selected in a quick chat. Tools start off in each new chat.',
+      settingsScope: 'Allow tools you trust to run without a DSH session, workspace, or approval prompt.',
+      settingsSearch: 'Availability follows the DSH web search provider for the selected model.',
+      settingsLoading: 'Loading preferences…',
+      settingsUnavailable: 'Quick chat tool preferences are unavailable.',
+      settingsReadOnly: 'This profile is read-only.',
+      settingsRetry: 'Retry',
+      settingsSave: 'Save',
+      settingsSaving: 'Saving…',
+      settingsSaved: 'Tool preferences saved.',
+      settingsSaveFailed: 'Could not save tool preferences. Your edits are still here.',
     };
     const dictZh = {
       panel: '临时对话',
@@ -104,7 +116,7 @@ window.__ModuleLoader__.load({
       toolLoadFailed: '工具目录加载失败。',
       toolEmpty: '没有匹配的工具。',
       toolNeedsSession: '需要正式 DSH 会话',
-      toolNeedsApproval: '请在临时对话插件设置中允许',
+      toolNeedsApproval: '请在「设置 → 临时对话」中允许',
       toolUnregistered: '工具已取消注册',
       searchUnavailable: '所选模型的搜索服务不可用',
       toolRunning: '运行中',
@@ -113,6 +125,17 @@ window.__ModuleLoader__.load({
       toolStopped: '已停止',
       toolUnavailable: '不可用',
       toolSources: '来源',
+      settingsHelp: '选择哪些工具可以在临时对话中使用。每次新建对话，工具都默认关闭。',
+      settingsScope: '请只允许你信任且可脱离 DSH 会话、工作区和审批独立运行的工具。',
+      settingsSearch: '可用性取决于所选模型的 DSH 网页搜索服务。',
+      settingsLoading: '正在加载设置…',
+      settingsUnavailable: '暂时无法读取临时对话的工具设置。',
+      settingsReadOnly: '当前配置为只读。',
+      settingsRetry: '重试',
+      settingsSave: '保存',
+      settingsSaving: '正在保存…',
+      settingsSaved: '工具设置已保存。',
+      settingsSaveFailed: '工具设置保存失败，修改已保留。',
     };
 
     /** Module-scoped ephemeral store: survives panel unmount, dies with the page. */
@@ -718,6 +741,118 @@ window.__ModuleLoader__.load({
         }, children);
     }
 
+    function toolLabel(tool, t) {
+      return tool.name === 'web_search' ? `${t('webSearch')} · ${tool.name}` : tool.name;
+    }
+
+    function matchesTool(tool, filter, t) {
+      return `${toolLabel(tool, t)} ${tool.description ?? ''}`.toLowerCase().includes(filter);
+    }
+
+    function ToolSettings({ t, form, reloadSettings }) {
+      const [, renderCatalog] = React.useReducer(value => value + 1, 0);
+      const [filter, setFilter] = React.useState('');
+      const [edits, setEdits] = React.useState(() => new Map());
+      const [saving, setSaving] = React.useState(false);
+      const [result, setResult] = React.useState(null);
+      const snapshot = React.useSyncExternalStore(
+        React.useCallback(listener => form.subscribe(listener), [form]),
+        React.useCallback(() => form.getSnapshot(), [form]),
+      );
+      React.useEffect(() => {
+        const unsubscribe = chat.subscribe(renderCatalog);
+        void loadTools();
+        void connectEvents();
+        return unsubscribe;
+      }, []);
+
+      const saved = new Set(snapshot.value?.standaloneTools ?? []);
+      const rows = new Map((chat.tools ?? []).map(tool => [tool.name, tool]));
+      for (const name of saved) {
+        if (!rows.has(name)) rows.set(name, { name, unavailable: 'toolUnregistered' });
+      }
+      const matches = [...rows.values()].filter(tool => matchesTool(tool, filter.trim().toLowerCase(), t));
+      const pending = [...edits].filter(([name, enabled]) => enabled !== saved.has(name));
+      const writable = snapshot.status === 'ready' && snapshot.writable;
+
+      async function save() {
+        if (!writable || saving || pending.length === 0) return;
+        const allowed = new Set(saved);
+        for (const [name, enabled] of pending) {
+          if (enabled) allowed.add(name);
+          else allowed.delete(name);
+        }
+        setSaving(true);
+        setResult(null);
+        try {
+          if (!await form.mutate([{ op: 'set', path: ['standaloneTools'], value: [...allowed] }], snapshot.revision)) {
+            setResult('settingsSaveFailed');
+            return;
+          }
+          setEdits(new Map());
+          setResult('settingsSaved');
+          void loadTools();
+        } catch {
+          setResult('settingsSaveFailed');
+        } finally {
+          setSaving(false);
+        }
+      }
+
+      const notice = snapshot.status === 'loading' ? 'settingsLoading'
+        : snapshot.status !== 'ready' ? 'settingsUnavailable'
+          : snapshot.writable ? null : 'settingsReadOnly';
+      return h('section', { className: 'qkc-settings', 'aria-label': t('title') },
+        h('header', { className: 'qkc-settings-header' },
+          h('h2', null, t('tools')),
+          h('p', null, t('settingsHelp')),
+          h('p', null, t('settingsScope'))),
+        notice ? h('p', { role: 'status', className: 'qkc-settings-notice' }, t(notice)) : null,
+        chat.toolsFailed || snapshot.status === 'unavailable' ? h('div', { className: 'qkc-settings-error' },
+          chat.toolsFailed ? h('p', { role: 'status' }, t('toolLoadFailed')) : null,
+          h(ChatButton, {
+            className: 'qkc-settings-retry', variant: 'outline',
+            onClick: () => { void loadTools(); void reloadSettings(); },
+          }, t('settingsRetry'))) : null,
+        h('input', {
+          type: 'search', className: 'qkc-tool-filter qkc-settings-filter', value: filter,
+          placeholder: t('toolSearch'), 'aria-label': t('toolSearch'),
+          onChange: event => setFilter(event.target.value),
+        }),
+        matches.length > 0 ? h('ul', { className: 'qkc-settings-list' }, matches.map(tool => {
+          const checked = edits.get(tool.name) ?? saved.has(tool.name);
+          const canEnable = !tool.useSearchService
+            && (tool.unavailable === undefined || tool.unavailable === 'toolNeedsApproval');
+          const hint = tool.useSearchService ? 'settingsSearch'
+            : tool.unavailable === 'toolNeedsApproval' ? null : tool.unavailable;
+          const disabled = !writable || saving || (!canEnable && !checked);
+          const toggle = enabled => {
+            setEdits(current => new Map(current).set(tool.name, enabled));
+            setResult(null);
+          };
+          return h('li', { key: tool.name, className: 'qkc-settings-tool' },
+            h('div', { className: 'qkc-settings-info' },
+              h('span', { className: 'qkc-tool-name' }, toolLabel(tool, t)),
+              tool.description ? h('p', null, tool.description) : null,
+              hint ? h('p', { className: 'qkc-settings-tool-hint' }, t(hint)) : null),
+            tool.useSearchService && !checked ? null : Switch
+              ? h(Switch, { label: toolLabel(tool, t), checked, disabled, onChange: toggle })
+              : h('input', {
+                type: 'checkbox', 'aria-label': toolLabel(tool, t), checked, disabled,
+                onChange: event => toggle(event.target.checked),
+              }));
+        })) : chat.toolsFailed ? null : h('p', { className: 'qkc-settings-notice' },
+          t(chat.tools ? 'toolEmpty' : 'toolLoading')),
+        h('footer', { className: 'qkc-settings-actions' },
+          result ? h('span', {
+            role: result === 'settingsSaveFailed' ? 'alert' : 'status',
+          }, t(result)) : null,
+          h(ChatButton, {
+            className: 'qkc-settings-save', variant: 'primary', onClick: () => { void save(); },
+            disabled: !writable || saving || pending.length === 0,
+          }, t(saving ? 'settingsSaving' : 'settingsSave'))));
+    }
+
     function ToolPicker({ t }) {
       const [open, setOpen] = React.useState(false);
       const [filter, setFilter] = React.useState('');
@@ -739,10 +874,7 @@ window.__ModuleLoader__.load({
 
       const enabled = chat.tools?.filter(tool => !tool.unavailable && chat.enabledTools.has(tool.name)).length ?? 0;
       const query = filter.trim().toLowerCase();
-      const matches = chat.tools?.filter(tool => {
-        const label = tool.name === 'web_search' ? t('webSearch') : '';
-        return `${label} ${tool.name} ${tool.description}`.toLowerCase().includes(query);
-      }) ?? [];
+      const matches = chat.tools?.filter(tool => matchesTool(tool, query, t)) ?? [];
       const list = matches.length > 0 ? matches.map(tool => {
         const checked = chat.enabledTools.has(tool.name);
         return h('label', { key: tool.name, className: 'qkc-tool-option' },
@@ -756,8 +888,7 @@ window.__ModuleLoader__.load({
             },
           }),
           h('span', { className: 'qkc-tool-option-text' },
-            h('span', { className: 'qkc-tool-name' }, tool.name === 'web_search'
-              ? `${t('webSearch')} · ${tool.name}` : tool.name),
+            h('span', { className: 'qkc-tool-name' }, toolLabel(tool, t)),
             tool.description ? h('span', { className: 'qkc-tool-description', title: tool.description }, tool.description) : null,
             tool.unavailable ? h('span', { className: 'qkc-tool-state' }, t(tool.unavailable)) : null));
       }) : h('p', { className: 'qkc-tool-placeholder' },
@@ -1151,6 +1282,31 @@ window.__ModuleLoader__.load({
 .qkc-tool-preview { max-height: 126px; overflow-y: auto; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 12px; }
 .qkc-tool-sources { margin-block: 6px 2px; padding-inline-start: 20px; font-size: 12px; overflow-wrap: anywhere; }
 .qkc-tool-sources a { color: var(--dsw-alias-state-business-primary); }
+.qkc-settings { max-width: 640px; margin-inline: auto; padding: 0 0 16px; }
+.qkc-settings-header { margin-bottom: 16px; }
+.qkc-settings-header h2 { margin: 0 0 8px; font-size: 17px; font-weight: 600; }
+.qkc-settings-header p, .qkc-settings-notice, .qkc-settings-error, .qkc-settings-info p {
+  margin: 4px 0;
+  color: var(--dsw-alias-label-secondary);
+  font-size: 13px;
+  line-height: 1.5;
+}
+.qkc-settings-filter { width: min(100%, 320px); margin-bottom: 10px; }
+.qkc-settings-error { display: flex; align-items: center; gap: 10px; margin-bottom: 10px; }
+.qkc-settings-list { padding: 0; margin: 0; list-style: none; }
+.qkc-settings-tool {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 20px;
+  padding: 10px 0;
+  border-bottom: 1px solid var(--dsw-alias-border-l2);
+}
+.qkc-settings-info { min-width: 0; overflow-wrap: anywhere; }
+.qkc-settings-info .qkc-tool-name { font-size: 13px; }
+.qkc-settings-info .qkc-settings-tool-hint { font-size: 12px; }
+.qkc-settings-actions { display: flex; align-items: center; justify-content: end; gap: 12px; padding-top: 14px; font-size: 13px; }
+.qkc-settings-actions [role="alert"] { color: var(--dsw-alias-state-error-primary); }
 .qkc-stop { color: var(--dsw-alias-state-error-primary); }
 .qkc-hint { flex: 1 1 140px; min-width: 0; font-size: 11px; line-height: 16px; color: var(--dsw-alias-label-secondary); }
 .qkc-select {
@@ -1202,7 +1358,7 @@ window.__ModuleLoader__.load({
 `;
 
     return {
-      inject: ['slots', 'locale'],
+      inject: ['slots', 'locale', 'configForms'],
       apply(ctx) {
         ctx.effect(() => ctx.locale.register(NS, 'en', dictEn), 'dsh-quick-chat: dict en');
         ctx.effect(() => ctx.locale.register(NS, 'zh', dictZh), 'dsh-quick-chat: dict zh');
@@ -1251,6 +1407,19 @@ window.__ModuleLoader__.load({
           label: () => t('panel'),
           locale: NS,
         }, PanelIcon)), 'dsh-quick-chat: sidebar launcher');
+
+        ctx.effect(() => ctx.slots.inject('settings.section', () => ctx.slots.register({
+          name: 'settings.section',
+          id: PANEL_ID,
+          order: 35,
+          label: () => t('title'),
+          locale: NS,
+          inject: () => ({
+            t,
+            form: ctx.configForms.get(PANEL_ID),
+            reloadSettings: () => ctx.configForms.describe().load(),
+          }),
+        }, ToolSettings)), 'dsh-quick-chat: tool settings');
       },
     };
   },

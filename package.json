@@ -1,6 +1,6 @@
 {
   "name": "dsh-quick-chat",
-  "version": "1.4.0",
+  "version": "1.4.1",
   "private": true,
   "type": "module",
   "description": "In-memory quick chat with optional tools and no persistent DSH session.",
@@ -26,7 +26,7 @@
     "client": {
       "platform": "web",
       "immediately": true,
-      "inject": ["@deepseek-ai/dsh-client-ui-conversation"]
+      "inject": ["@deepseek-ai/dsh-client-ui-conversation", "@deepseek-ai/dsh-client-ui-settings"]
     }
   }
 }

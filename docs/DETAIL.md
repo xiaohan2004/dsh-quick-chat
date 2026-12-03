@@ -28,10 +28,10 @@ chatbot window backed by the app's default model selection.
 ## Tool settings
 
 The picker follows DSH's global tool registry, including registered plugin and
-MCP tools. Tools start off. `web_search` becomes selectable when the model has
-a configured DSH search service. To make another tool selectable, add its
-registered name to the plugin's `standaloneTools` setting. Add tools that can
-run without a session, workspace, or approval UI.
+MCP tools. Tools start off. Web search becomes selectable when the model has a
+configured DSH search service. To allow other tools, open **Settings → Quick
+chat**, select tools that can run without a session, workspace, or approval
+prompt, and save. You can then turn them on for the current chat in the picker.
 
 ## Conversation data
 

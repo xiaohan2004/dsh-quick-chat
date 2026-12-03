@@ -49,7 +49,8 @@ const SYSTEM_PROMPT =
 export const inject = ['webServer', 'connection', 'llm', 'agentDefaultModel', 'tools']
 export const Config = Schema.object({
   standaloneTools: Schema.array(Schema.string()).default([])
-    .description('Tool names approved for quick chat. Only list tools that can safely run without a DSH session, workspace, or approval prompts.'),
+    .description('Tools that can run in quick chat without a DSH session, workspace, or approval prompts.')
+    .volatile(),
 })
 
 /** Plain history entry from the browser. */
@@ -125,7 +126,7 @@ export function apply(ctx, config = {}) {
   if (!webServer || !connection || !llm || !agentDefaultModel || !tools) {
     throw new Error('dsh-quick-chat requires the webServer, connection, llm, agentDefaultModel, and tools services')
   }
-  const approvedTools = config.standaloneTools ?? []
+  const approvedTools = () => config.standaloneTools?.get() ?? []
 
   function admit(req, res) {
     const admission = connection.admit(req)
@@ -221,6 +222,7 @@ export function apply(ctx, config = {}) {
       ['loader/config-update', 'config'],
       ['settings/document-updated', 'settings'],
       ['tools/change', 'tools'],
+      ['loader/volatile-update', 'tools'],
     ]) {
       try {
         listenerDisposers.push(ctx.on(name, () => invalidate(reason)))
@@ -377,11 +379,11 @@ export function apply(ctx, config = {}) {
           res.end(JSON.stringify({ error: 'unknown provider' }))
           return
         }
-        const entries = await toolCatalog(tools, ctx.get('web'), approvedTools, provider)
+        const entries = await toolCatalog(tools, ctx.get('web'), approvedTools(), provider)
         res.writeHead(200, headers)
         res.end(JSON.stringify({
-          tools: [...entries.values()].map(({ schema, unavailable }) => ({
-            name: schema.name, description: schema.description, unavailable,
+          tools: [...entries.values()].map(({ schema, unavailable, useSearchService }) => ({
+            name: schema.name, description: schema.description, unavailable, useSearchService,
           })),
         }))
       },
@@ -521,7 +523,7 @@ export function apply(ctx, config = {}) {
           const web = ctx.get('web')
           const selected = new Map()
           if (toolNames.length > 0) {
-            const current = await toolCatalog(tools, web, approvedTools, provider, controller.signal)
+            const current = await toolCatalog(tools, web, approvedTools(), provider, controller.signal)
             for (const name of toolNames) {
               const entry = current.get(name)
               if (entry && !entry.unavailable && entry.definition) {
