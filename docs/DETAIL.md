@@ -59,8 +59,8 @@ and results stay in the current turn. Later turns reuse the chat text.
 - Very long conversations are trimmed to the most recent 60 messages per
   request; the visible transcript keeps everything until you close the page.
 - The model catalog is cached in memory for 30 seconds.
-- Quick chat executes up to five tool calls per turn and supports text
-  results and search sources.
+- Quick chat displays text results and search sources. Raw tool results are
+  passed back to the model during the current turn. Later turns use the chat text.
 - The chat route is served by the app's local server and only accepts
   requests from the app's own origin.
 - Tool choices are the only preference kept outside page memory: tool names in

@@ -1,11 +1,12 @@
 const WEB_SEARCH = 'web_search'
 const MAX_SELECTED_TOOLS = 40
-const MAX_CALLS = 5
 const MAX_ARGUMENT_CHARS = 16_000
 const MAX_RESULT_CHARS = 12_000
 const MAX_PREVIEW_CHARS = 1_800
 const TOOL_TIMEOUT_MS = 25_000
 const SEARCH_READY_TIMEOUT_MS = 2_500
+const FINAL_ANSWER_INSTRUCTION = 'The previous generation ended without a final answer. No tools are available for this step. '
+  + 'Write the final answer to the user now using the results already available. If the results are incomplete, explain the gap in your answer.'
 
 export function readToolSelection(names) {
   if (names === undefined) return []
@@ -111,9 +112,8 @@ function boundResult(result) {
   return { ...result, content }
 }
 
-async function runCall(call, selected, { tools, web, provider, signal, emit }, withinBudget) {
+async function runCall(call, selected, { tools, web, provider, signal, emit }) {
   const entry = selected.get(call.name)
-  if (!withinBudget) return textResult('The quick chat tool call limit has been reached.', true)
   if (!entry || tools.get(call.name) !== entry.definition) {
     return textResult('This tool is not enabled for this request or its registration has changed.', true)
   }
@@ -149,25 +149,33 @@ export async function streamWithTools(llm, api, messages, options, selected, ser
   const schemas = [...selected.values()].map(entry => entry.schema)
   const execution = { ...services, provider: options.provider, signal: options.signal, emit }
   const callIds = new Set()
-  let callsUsed = 0
   let modelMs = 0
   let outputTokens = 0
   let reasoningTokens = 0
   let hasReasoningTokens = true
+  let retryForAnswer = false
   for (;;) {
     options.signal.throwIfAborted()
     const startedAt = performance.now()
-    const assembler = new api.BlockAssembler()
-    const advertised = callsUsed < MAX_CALLS && schemas.length > 0
+    const advertised = !retryForAnswer && schemas.length > 0
+    const assembler = advertised ? new api.BlockAssembler() : undefined
+    let finishKind
+    let hasAnswer = false
     const stream = llm.stream({
       ...options,
       messages: [...messages],
       ...(advertised ? { tools: schemas } : {}),
+      ...(retryForAnswer ? {
+        system: [options.system, FINAL_ANSWER_INSTRUCTION].filter(Boolean).join('\n\n'),
+      } : {}),
     })
     for await (const chunk of stream) {
       options.signal.throwIfAborted()
-      if (advertised) assembler.push(chunk)
-      if (chunk.type === 'text-delta' && chunk.text) emit({ type: 'delta', text: chunk.text })
+      assembler?.push(chunk)
+      if (chunk.type === 'text-delta' && chunk.text) {
+        hasAnswer ||= chunk.text.trim().length > 0
+        emit({ type: 'delta', text: chunk.text })
+      }
       if (chunk.type === 'reasoning-delta' && chunk.text) emit({ type: 'reasoning', text: chunk.text })
       if (chunk.type === 'usage') {
         outputTokens += chunk.usage.outputTokens ?? 0
@@ -179,15 +187,24 @@ export async function streamWithTools(llm, api, messages, options, selected, ser
           modelMs: modelMs + performance.now() - startedAt,
         })
       }
-      if (chunk.type === 'finish' && ['error', 'aborted'].includes(chunk.reason.kind)) {
-        throw new Error(chunk.reason.failure?.message ?? chunk.reason.kind)
-      }
-      if (chunk.type === 'finish' && !advertised && chunk.reason.kind === 'tool-calls') {
-        throw new Error('The model requested tools when tool calling was disabled for this step')
+      if (chunk.type === 'finish') {
+        finishKind = chunk.reason.kind
+        if (finishKind === 'error' || finishKind === 'aborted') {
+          throw new Error(chunk.reason.failure?.message ?? finishKind)
+        }
       }
     }
     modelMs += performance.now() - startedAt
-    if (!advertised || assembler.finish.kind !== 'tool-calls') return
+    if (!assembler || finishKind !== 'tool-calls') {
+      if (callIds.size === 0) {
+        if (finishKind === 'tool-calls') throw new Error('The model requested tools when tool calling was disabled for this step')
+        return
+      }
+      if (hasAnswer && finishKind !== 'tool-calls') return
+      if (retryForAnswer) throw new Error('The model did not provide a final answer after the tool calls.')
+      retryForAnswer = true
+      continue
+    }
     const replayState = assembler.replayState
     const assistant = assembler.message({
       provider: options.provider,
@@ -197,14 +214,14 @@ export async function streamWithTools(llm, api, messages, options, selected, ser
     const calls = assistant.content.filter(block => block.type === 'tool-call')
     if (calls.length === 0) throw new Error('The model finished without a complete tool call')
     const nextIds = new Set(calls.map(call => call.id))
-    if (calls.length > 40 || nextIds.size !== calls.length || calls.some(call => callIds.has(call.id))) {
+    if (nextIds.size !== calls.length || calls.some(call => callIds.has(call.id))) {
       throw new Error('The model returned an invalid tool call batch')
     }
     messages.push(assistant)
     for (const call of calls) {
       options.signal.throwIfAborted()
       callIds.add(call.id)
-      const result = await runCall(call, selected, execution, callsUsed++ < MAX_CALLS)
+      const result = await runCall(call, selected, execution)
       messages.push(api.createToolResultMessage({ callId: call.id, content: result.content, isError: result.isError }))
     }
   }
