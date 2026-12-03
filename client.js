@@ -32,6 +32,7 @@ window.__ModuleLoader__.load({
     const EVENTS_URL = '/dsh-quick-chat-api/events';
     const MAX_REQUEST_MESSAGES = 60;
     const MAX_SELECTED_TOOLS = 40;
+    const TOOL_STORAGE_KEY = 'dsh-quick-chat.tools.v1';
 
     const dictEn = {
       panel: 'Quick chat',
@@ -40,6 +41,7 @@ window.__ModuleLoader__.load({
       send: 'Send',
       stop: 'Stop',
       clear: 'New chat',
+      clearHint: 'Clear the conversation; checked tools stay.',
       emptyTitle: 'Start a quick chat',
       empty: 'Your conversation stays in this page and clears when you close or reload it.',
       hint: 'Enter to send · Shift+Enter for a new line',
@@ -58,6 +60,8 @@ window.__ModuleLoader__.load({
       defaultEffort: 'Default',
       effortHint: 'Thinking mode for this conversation; "Default" follows the app or the model\'s own default.',
       tools: 'Tools',
+      toolPersistHint: 'Checked tools stay on for new chats and are remembered in this browser.',
+      toolLimit: 'Up to 40 tools; uncheck one to add another.',
       webSearch: 'Web search',
       toolSearch: 'Filter tools…',
       toolLoading: 'Loading tools…',
@@ -73,7 +77,7 @@ window.__ModuleLoader__.load({
       toolStopped: 'Stopped',
       toolUnavailable: 'Unavailable',
       toolSources: 'Sources',
-      settingsHelp: 'Choose which tools can be selected in a quick chat. Tools start off in each new chat.',
+      settingsHelp: 'Choose which tools a quick chat may run. Save them here, then turn them on in the Tools menu.',
       settingsScope: 'Allow tools you trust to run without a DSH session, workspace, or approval prompt.',
       settingsSearch: 'Availability follows the DSH web search provider for the selected model.',
       settingsLoading: 'Loading preferences…',
@@ -92,6 +96,7 @@ window.__ModuleLoader__.load({
       send: '发送',
       stop: '停止',
       clear: '新对话',
+      clearHint: '清空对话，已勾选的工具保留。',
       emptyTitle: '开始临时对话',
       empty: '对话只保存在当前页面，关闭或刷新后清空。',
       hint: 'Enter 发送 · Shift+Enter 换行',
@@ -110,6 +115,8 @@ window.__ModuleLoader__.load({
       defaultEffort: '默认',
       effortHint: '本次对话的思考模式；「默认」跟随应用设置或模型自身的默认值。',
       tools: '工具',
+      toolPersistHint: '勾选的工具会保留到新对话，并记住在这个浏览器中。',
+      toolLimit: '最多 40 个工具，取消勾选一个后可添加其他工具。',
       webSearch: '网页搜索',
       toolSearch: '筛选工具…',
       toolLoading: '正在加载工具…',
@@ -125,7 +132,7 @@ window.__ModuleLoader__.load({
       toolStopped: '已停止',
       toolUnavailable: '不可用',
       toolSources: '来源',
-      settingsHelp: '选择哪些工具可以在临时对话中使用。每次新建对话，工具都默认关闭。',
+      settingsHelp: '选择允许临时对话运行哪些工具。保存后可在「工具」菜单中勾选。',
       settingsScope: '请只允许你信任且可脱离 DSH 会话、工作区和审批独立运行的工具。',
       settingsSearch: '可用性取决于所选模型的 DSH 网页搜索服务。',
       settingsLoading: '正在加载设置…',
@@ -137,6 +144,57 @@ window.__ModuleLoader__.load({
       settingsSaved: '工具设置已保存。',
       settingsSaveFailed: '工具设置保存失败，修改已保留。',
     };
+
+    /**
+     * Checked tools are the one quick-chat preference that outlives a
+     * conversation: the allowlist rarely changes between chats, so re-checking
+     * the same tools after every "New chat" is busywork. `remembered` mirrors
+     * browser storage (what the user checked); the live pick in
+     * `chat.enabledTools` is that set minus tools this session cannot run.
+     * Chat history still lives in page memory and never reaches this store.
+     */
+    const storage = (() => {
+      try {
+        const store = globalThis.localStorage;
+        if (!store) return null;
+        // Probe the write path: some embeddings expose the object but throw.
+        store.setItem('__dsh_quick_chat_probe__', '1');
+        store.removeItem('__dsh_quick_chat_probe__');
+        return store;
+      } catch {
+        return null;
+      }
+    })();
+
+    function storedTools() {
+      if (!storage) return [];
+      try {
+        const value = JSON.parse(storage.getItem(TOOL_STORAGE_KEY) ?? '[]');
+        if (!Array.isArray(value)) return [];
+        return value
+          .filter(name => typeof name === 'string' && name.length > 0)
+          .slice(0, MAX_SELECTED_TOOLS);
+      } catch {
+        return [];
+      }
+    }
+
+    const remembered = new Set(storedTools());
+
+    function rememberTools() {
+      if (!storage) return;
+      try {
+        if (remembered.size === 0) storage.removeItem(TOOL_STORAGE_KEY);
+        else storage.setItem(TOOL_STORAGE_KEY, JSON.stringify([...remembered]));
+      } catch { /* A full or blocked store only costs the preference. */ }
+    }
+
+    /** Check or uncheck a tool for this conversation and the stored preference. */
+    function pickTool(name, enabled) {
+      if (enabled) { remembered.add(name); chat.enabledTools.add(name); }
+      else { remembered.delete(name); chat.enabledTools.delete(name); }
+      rememberTools();
+    }
 
     /** Module-scoped ephemeral store: survives panel unmount, dies with the page. */
     const chat = {
@@ -160,7 +218,7 @@ window.__ModuleLoader__.load({
       tools: null,
       toolsFailed: false,
       toolsRequest: 0,
-      enabledTools: new Set(),
+      enabledTools: new Set(remembered),
       /** Live invalidation stream from the Host half. */
       eventsController: null,
       eventsTimer: null,
@@ -172,10 +230,10 @@ window.__ModuleLoader__.load({
       notify() {
         for (const listener of this.listeners) listener();
       },
+      /** Start a fresh conversation; the checked tools are a preference and stay. */
       clear() {
         if (this.controller) { this.controller.abort(); this.controller = null; }
         this.messages = [];
-        this.enabledTools.clear();
         this.streaming = false;
         this.notify();
       },
@@ -229,10 +287,21 @@ window.__ModuleLoader__.load({
         if (request !== chat.toolsRequest) return;
         chat.tools = tools.sort((left, right) =>
           Number(Boolean(left.unavailable)) - Number(Boolean(right.unavailable)) || left.name.localeCompare(right.name));
-        for (const name of chat.enabledTools) {
-          if (!tools.some(tool => tool.name === name && tool.unavailable !== 'toolNeedsApproval'
-            && tool.unavailable !== 'toolNeedsSession')) chat.enabledTools.delete(name);
+        // Reconcile the stored pick with this catalog: a remembered tool that
+        // has registered again becomes live, one that is merely missing only
+        // leaves this session, and one that can never run here (no allowlist
+        // entry, needs a session) is forgotten so it cannot resurrect later.
+        let forgotten = false;
+        for (const name of [...remembered]) {
+          const tool = tools.find(candidate => candidate.name === name);
+          if (!tool) chat.enabledTools.delete(name);
+          else if (tool.unavailable === 'toolNeedsApproval' || tool.unavailable === 'toolNeedsSession') {
+            remembered.delete(name);
+            chat.enabledTools.delete(name);
+            forgotten = true;
+          } else chat.enabledTools.add(name);
         }
+        if (forgotten) rememberTools();
         chat.toolsFailed = false;
       } catch {
         if (request !== chat.toolsRequest) return;
@@ -872,7 +941,7 @@ window.__ModuleLoader__.load({
         if (chat.streaming) setOpen(false);
       }, [chat.streaming]);
 
-      const enabled = chat.tools?.filter(tool => !tool.unavailable && chat.enabledTools.has(tool.name)).length ?? 0;
+      const enabled = chat.enabledTools.size;
       const query = filter.trim().toLowerCase();
       const matches = chat.tools?.filter(tool => matchesTool(tool, query, t)) ?? [];
       const list = matches.length > 0 ? matches.map(tool => {
@@ -882,8 +951,7 @@ window.__ModuleLoader__.load({
             type: 'checkbox', checked,
             disabled: !checked && (Boolean(tool.unavailable) || chat.enabledTools.size >= MAX_SELECTED_TOOLS),
             onChange: (event) => {
-              if (event.target.checked) chat.enabledTools.add(tool.name);
-              else chat.enabledTools.delete(tool.name);
+              pickTool(tool.name, event.target.checked);
               chat.notify();
             },
           }),
@@ -893,6 +961,8 @@ window.__ModuleLoader__.load({
             tool.unavailable ? h('span', { className: 'qkc-tool-state' }, t(tool.unavailable)) : null));
       }) : h('p', { className: 'qkc-tool-placeholder' },
         t(chat.toolsFailed ? 'toolLoadFailed' : (chat.tools ? 'toolEmpty' : 'toolLoading')));
+      const hint = chat.enabledTools.size >= MAX_SELECTED_TOOLS ? 'toolLimit'
+        : storage ? 'toolPersistHint' : null;
 
       return h('div', {
         ref: root, className: 'qkc-tools',
@@ -917,7 +987,8 @@ window.__ModuleLoader__.load({
           placeholder: t('toolSearch'), 'aria-label': t('toolSearch'),
           onChange: event => setFilter(event.target.value),
         }),
-        h('div', { className: 'qkc-tools-list' }, list)) : null);
+        h('div', { className: 'qkc-tools-list' }, list),
+        hint ? h('p', { className: 'qkc-tools-hint' }, t(hint)) : null) : null);
     }
 
     /** Reasoning-effort picker; hidden until the route's efforts are known. */
@@ -1082,8 +1153,9 @@ window.__ModuleLoader__.load({
           h('div', { className: 'qkc-header-inner qkc-content-width' },
             h('h2', { className: 'qkc-title' }, t('title')),
             h(ChatButton, {
-              className: 'qkc-clear', variant: 'outline', onClick: () => { chat.clear(); focusInput(); },
-              disabled: chat.messages.length === 0 && chat.enabledTools.size === 0,
+              className: 'qkc-clear', variant: 'outline', title: t('clearHint'),
+              onClick: () => { chat.clear(); focusInput(); },
+              disabled: chat.messages.length === 0,
             },
             h('span', { className: 'qkc-clear-icon', 'aria-hidden': true }, PlusIcon ? h(PlusIcon) : '+'),
             t('clear')))),
@@ -1266,6 +1338,7 @@ window.__ModuleLoader__.load({
   font-size: 12px;
 }
 .qkc-tools-list { max-height: min(245px, 38vh); overflow-y: auto; overscroll-behavior: contain; }
+.qkc-tools-hint { margin: 6px 2px 0; font-size: 11px; line-height: 1.4; color: var(--dsw-alias-label-secondary); }
 .qkc-tool-option { display: flex; align-items: start; gap: 8px; padding: 7px 6px; border-radius: 6px; }
 .qkc-tool-option:hover { background: color-mix(in srgb, var(--dsw-alias-label-primary) 6%, transparent); }
 .qkc-tool-option input { margin: 2px 0 0; accent-color: var(--dsw-alias-state-business-primary); }

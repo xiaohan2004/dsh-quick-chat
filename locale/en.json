@@ -1,7 +1,7 @@
 {
   "meta": {
     "title": "Quick chat",
-    "description": "A temporary chat panel with model and tool selection. The conversation lives in page memory and clears when you close or refresh the page.",
+    "description": "A temporary chat panel with model and tool selection. The conversation lives in page memory and clears when you close or refresh the page; checked tools are remembered in this browser.",
     "detail": "docs/DETAIL.md"
   }
 }
