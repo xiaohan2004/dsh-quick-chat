@@ -63,8 +63,10 @@ window.__ModuleLoader__.load({
       tools: 'Tools',
       toolsEnabled: 'Use tools',
       toolsDisabled: 'Tools off',
-      toolsHint: 'Choose tools, or turn tool calls off for this chat.',
+      toolsHint: 'Choose tools for this chat.',
       toolsOffHint: 'Tool calls are off. Checked tools stay checked when you turn tools back on.',
+      toolToggleOff: 'Turn tool calls off',
+      toolToggleOn: 'Turn tool calls on',
       toolPersistHint: 'Checked tools stay on for new chats and are remembered in this browser.',
       toolLimit: 'Up to 40 tools; uncheck one to add another.',
       webSearch: 'Web search',
@@ -122,8 +124,10 @@ window.__ModuleLoader__.load({
       tools: '工具',
       toolsEnabled: '启用工具',
       toolsDisabled: '工具已关闭',
-      toolsHint: '勾选工具，或暂时关闭本次对话的工具调用。',
+      toolsHint: '为本次对话勾选工具。',
       toolsOffHint: '当前不调用工具，已勾选的工具仍会保留，重新开启即可继续使用。',
+      toolToggleOff: '关闭工具调用',
+      toolToggleOn: '启用工具调用',
       toolPersistHint: '勾选的工具会保留到新对话，并记住在这个浏览器中。',
       toolLimit: '最多 40 个工具，取消勾选一个后可添加其他工具。',
       webSearch: '网页搜索',
@@ -964,21 +968,10 @@ window.__ModuleLoader__.load({
       const [filter, setFilter] = React.useState('');
       const root = React.useRef(null);
       const search = React.useRef(null);
-      const master = React.useRef(null);
-      const keyboardOpen = React.useRef(false);
       const dialogId = React.useId();
-      const offHintId = `${dialogId}-off-hint`;
       React.useEffect(() => {
         if (!open) return;
-        // Opening from the keyboard lands on the primary switch; opening with
-        // a pointer keeps the search field ready for typing. The switch sits
-        // before the search in the DOM, so the search-first focus would hide
-        // it from a forward Tab.
-        if (keyboardOpen.current) {
-          master.current?.querySelector('[role="switch"], input[type="checkbox"]')?.focus();
-        } else {
-          search.current?.focus();
-        }
+        search.current?.focus();
         const dismiss = (event) => {
           if (!root.current?.contains(event.target)) setOpen(false);
         };
@@ -1017,6 +1010,7 @@ window.__ModuleLoader__.load({
       if (!toolsOn) hints.push('toolsOffHint');
       if (chat.enabledTools.size >= MAX_SELECTED_TOOLS) hints.push('toolLimit');
       else if (toolsOn && storage) hints.push('toolPersistHint');
+      const label = !toolsOn ? t('toolsDisabled') : enabled > 0 ? `${t('tools')} · ${enabled}` : t('tools');
 
       return h('div', {
         ref: root, className: 'qkc-tools',
@@ -1024,39 +1018,32 @@ window.__ModuleLoader__.load({
           if (event.key !== 'Escape' || !open) return;
           event.stopPropagation();
           setOpen(false);
-          root.current?.querySelector('button')?.focus();
+          root.current?.querySelector('.qkc-tools-trigger')?.focus();
         },
       },
-      h(ChatButton, {
-        className: 'qkc-tools-trigger', variant: 'outline', disabled: chat.streaming,
-        'aria-expanded': open, 'aria-controls': dialogId, 'aria-haspopup': 'dialog',
-        title: toolsOn ? t('toolsHint') : t('toolsOffHint'),
-        onClick: (event) => {
-          keyboardOpen.current = event.detail === 0;
-          if (!open) { setFilter(''); void loadTools(); }
-          setOpen(!open);
-        },
-      }, !toolsOn ? t('toolsDisabled') : enabled > 0 ? `${t('tools')} · ${enabled}` : t('tools')),
+      h('div', { className: 'qkc-tools-group' },
+        h(ChatButton, {
+          className: 'qkc-tools-toggle', variant: 'outline', disabled: chat.streaming,
+          'aria-pressed': toolsOn, 'aria-label': t('toolsEnabled'),
+          title: toolsOn ? t('toolToggleOff') : t('toolToggleOn'),
+          onClick: () => setToolsEnabled(!toolsOn),
+        }, h('span', {
+          className: `qkc-tools-toggle-box${toolsOn ? ' qkc-tools-toggle-on' : ''}`,
+          'aria-hidden': true,
+        }, toolsOn ? h('span', { className: 'qkc-tools-toggle-check' }) : null)),
+        h(ChatButton, {
+          className: 'qkc-tools-trigger', variant: 'outline', disabled: chat.streaming,
+          'aria-expanded': open, 'aria-controls': dialogId, 'aria-haspopup': 'dialog',
+          title: toolsOn ? t('toolsHint') : t('toolsOffHint'),
+          onClick: () => {
+            if (!open) { setFilter(''); void loadTools(); }
+            setOpen(!open);
+          },
+        }, label)),
       open ? h('div', {
         className: 'qkc-tools-popover',
         id: dialogId, role: 'dialog', 'aria-label': t('tools'),
       },
-        h(Switch ? 'div' : 'label', { ref: master, className: 'qkc-tools-master' },
-          h('span', { className: 'qkc-tools-master-label' }, t('toolsEnabled')),
-          Switch
-            ? h(Switch, {
-              className: 'qkc-tools-master-switch',
-              label: t('toolsEnabled'), checked: toolsOn,
-              title: toolsOn ? t('toolsOffHint') : t('toolsHint'),
-              onChange: setToolsEnabled,
-            })
-            : h('input', {
-              type: 'checkbox', role: 'switch', 'aria-checked': toolsOn,
-              className: 'qkc-tools-master-input', checked: toolsOn,
-              'aria-label': t('toolsEnabled'),
-              ...(toolsOn ? {} : { 'aria-describedby': offHintId }),
-              onChange: event => setToolsEnabled(event.target.checked),
-            })),
         h('input', {
           ref: search, type: 'search', className: 'qkc-tool-filter', value: filter,
           placeholder: t('toolSearch'), 'aria-label': t('toolSearch'),
@@ -1066,7 +1053,7 @@ window.__ModuleLoader__.load({
         hints.length > 0 ? h('div', { className: 'qkc-tools-hints' }, hints.map(key => h('p', {
           key,
           className: 'qkc-tools-hint',
-          ...(key === 'toolsOffHint' ? { id: offHintId, role: 'status' } : {}),
+          ...(key === 'toolsOffHint' ? { role: 'status' } : {}),
         }, t(key)))) : null) : null);
     }
 
@@ -1388,7 +1375,6 @@ window.__ModuleLoader__.load({
 .qkc-composer-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; margin-top: 6px; }
 .qkc-send-controls { display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: 6px 10px; max-width: 100%; margin-inline-start: auto; }
 .qkc-send, .qkc-stop { flex-shrink: 0; white-space: nowrap; }
-.qkc-tools-trigger { white-space: nowrap; }
 .qkc-tools-popover {
   position: absolute;
   inset-inline-end: 0;
@@ -1407,34 +1393,44 @@ window.__ModuleLoader__.load({
   background: var(--dsw-alias-bg-layer-1);
   box-shadow: 0 6px 24px color-mix(in srgb, var(--dsw-alias-label-primary) 14%, transparent);
 }
-.qkc-tools-master {
-  position: relative;
-  display: flex;
+.qkc-tools-group { display: inline-flex; align-items: stretch; min-width: 0; }
+.qkc-tools-toggle {
+  display: inline-flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  min-height: 30px;
-  padding: 4px 6px;
-  border-radius: 8px;
-  background: var(--qkc-accent-surface);
-  cursor: pointer;
+  justify-content: center;
+  min-width: 30px;
+  padding-inline: 8px;
+  border-start-end-radius: 0;
+  border-end-end-radius: 0;
 }
-.qkc-tools-master:hover {
-  background: color-mix(in srgb, var(--dsw-alias-label-primary) 9%, var(--dsw-alias-bg-layer-1, transparent));
+.qkc-tools-trigger {
+  white-space: nowrap;
+  border-start-start-radius: 0;
+  border-end-start-radius: 0;
+  border-inline-start: 0;
 }
-.qkc-tools-master-label { font-size: 12px; font-weight: 600; }
-.qkc-tools-master-input { margin: 0; accent-color: var(--dsw-alias-state-business-primary); }
-.qkc-tools-master-switch { position: static; }
-.qkc-tools-master-switch::after {
-  content: '';
-  position: absolute;
-  inset: 0;
-  border-radius: 8px;
+.qkc-tools-toggle-box {
+  box-sizing: border-box;
+  display: inline-grid;
+  place-items: center;
+  width: 14px;
+  height: 14px;
+  border: 1.5px solid currentColor;
+  border-radius: 3px;
+  opacity: 0.68;
 }
-.qkc-tools-master-switch:focus-visible { outline: none; }
-.qkc-tools-master-switch:focus-visible::after {
-  outline: 2px solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
-  outline-offset: 2px;
+.qkc-tools-toggle-box.qkc-tools-toggle-on {
+  color: var(--dsw-alias-bg-base);
+  border-color: var(--dsw-alias-state-business-primary);
+  background: var(--dsw-alias-state-business-primary);
+  opacity: 1;
+}
+.qkc-tools-toggle-check {
+  width: 7px;
+  height: 4px;
+  border-inline-start: 2px solid currentColor;
+  border-block-end: 2px solid currentColor;
+  transform: rotate(-45deg) translateY(-1px);
 }
 .qkc-tools-hints { display: grid; gap: 2px; margin-top: 4px; }
 .qkc-tool-filter {

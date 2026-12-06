@@ -12,10 +12,11 @@ chatbot window backed by the app's default model selection.
 - **Model and reasoning**: use the DSH model menu below the input. Both
   follow the app defaults and can be adjusted for the current quick chat.
 - **Tools**: use the picker next to the model menu to enable individual tools.
-  Expand a tool card to see the result and search sources. The switch at the
-  top of the picker turns all tool calls off without losing the checked tools;
-  turn it back on to resume them, and reopening restores the same selection.
-  Checked tools stay on for new chats and are remembered in this browser.
+  Expand a tool card to see the result and search sources. The checkbox on the
+  left of the Tools button turns all tool calls off without losing the checked
+  tools; turn it back on to resume them, and reopening restores the same
+  selection. Checked tools stay on for new chats and are remembered in this
+  browser.
 - **Live configuration sync**: changing the default model, the model list, or a
   reasoning effort in DSH updates an already-open panel immediately, with no
   page refresh.
@@ -32,8 +33,8 @@ chatbot window backed by the app's default model selection.
 
 The picker follows DSH's global tool registry, including registered plugin and
 MCP tools. Tools start unchecked the first time; after that the picker keeps
-your selection. The tools switch and the checked set are both remembered, so a
-closed switch only pauses tool calls — it does not forget the selection. Web
+your selection. The tools checkbox and the checked set are both remembered, so
+a closed checkbox only pauses tool calls — it does not forget the selection. Web
 search becomes selectable when the model has a configured
 DSH search service. To allow other tools, open **Settings → Quick chat**,
 select tools that can run without a session, workspace, or approval prompt, and
@@ -45,8 +46,8 @@ allowlist, or one that needs a session, is turned off automatically.
 The plugin keeps chat history in the current page's memory without creating a
 DSH session or writing transcripts to disk. The page clears when you reload
 or close it. The only thing kept in browser storage is the checked tool names
-and the tools switch, so a new chat starts with the same tools and the same
-on/off state. Enabled tools and external services
+and the tools on/off choice, so a new chat starts with the same tools and the
+same on/off state. Enabled tools and external services
 handle data according to their own behavior.
 
 ## How it works
@@ -69,5 +70,5 @@ and results stay in the current turn. Later turns reuse the chat text.
 - The chat route is served by the app's local server and only accepts
   requests from the app's own origin.
 - Tool choices are the only preference kept outside page memory: tool names and
-  the master switch in browser storage, so a new chat or a reload starts with
-  the same tools and the same on/off state.
+  the Tools button's checkbox in browser storage, so a new chat or a reload
+  starts with the same tools and the same on/off state.
