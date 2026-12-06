@@ -964,11 +964,14 @@ window.__ModuleLoader__.load({
     }
 
     function ToolPicker({ t }) {
-      const [open, setOpen] = React.useState(false);
+      const [pickerOpen, setOpen] = React.useState(false);
       const [filter, setFilter] = React.useState('');
       const root = React.useRef(null);
       const search = React.useRef(null);
       const dialogId = React.useId();
+      const toolsOn = chat.toolsEnabled;
+      const canOpen = toolsOn && !chat.streaming;
+      const open = canOpen && pickerOpen;
       React.useEffect(() => {
         if (!open) return;
         search.current?.focus();
@@ -979,11 +982,10 @@ window.__ModuleLoader__.load({
         return () => document.removeEventListener('pointerdown', dismiss);
       }, [open]);
       React.useEffect(() => {
-        if (chat.streaming) setOpen(false);
-      }, [chat.streaming]);
+        if (!canOpen) setOpen(false);
+      }, [canOpen]);
 
       const enabled = chat.enabledTools.size;
-      const toolsOn = chat.toolsEnabled;
       const query = filter.trim().toLowerCase();
       const matches = chat.tools?.filter(tool => matchesTool(tool, query, t)) ?? [];
       const list = matches.length > 0 ? matches.map(tool => {
@@ -1003,14 +1005,10 @@ window.__ModuleLoader__.load({
             tool.unavailable ? h('span', { className: 'qkc-tool-state' }, t(tool.unavailable)) : null));
       }) : h('p', { className: 'qkc-tool-placeholder' },
         t(chat.toolsFailed ? 'toolLoadFailed' : (chat.tools ? 'toolEmpty' : 'toolLoading')));
-      // While tools are off the checked set stays remembered; the picker stays
-      // editable so the next switch-on resumes with the same selection. The
-      // limit hint still matters because unchecked rows are disabled at 40.
-      const hints = [];
-      if (!toolsOn) hints.push('toolsOffHint');
-      if (chat.enabledTools.size >= MAX_SELECTED_TOOLS) hints.push('toolLimit');
-      else if (toolsOn && storage) hints.push('toolPersistHint');
-      const label = !toolsOn ? t('toolsDisabled') : enabled > 0 ? `${t('tools')} · ${enabled}` : t('tools');
+      const hint = enabled >= MAX_SELECTED_TOOLS ? 'toolLimit' : (storage ? 'toolPersistHint' : null);
+      const toolsLabel = t('tools');
+      const offLabel = t('toolsDisabled');
+      const label = !toolsOn ? offLabel : (enabled > 0 ? `${toolsLabel} · ${enabled}` : toolsLabel);
 
       return h('div', {
         ref: root, className: 'qkc-tools',
@@ -1021,25 +1019,31 @@ window.__ModuleLoader__.load({
           root.current?.querySelector('.qkc-tools-trigger')?.focus();
         },
       },
-      h('div', { className: 'qkc-tools-group' },
-        h(ChatButton, {
-          className: 'qkc-tools-toggle', variant: 'outline', disabled: chat.streaming,
-          'aria-pressed': toolsOn, 'aria-label': t('toolsEnabled'),
+      h('div', { className: 'qkc-tools-group', 'data-tools-off': !toolsOn || undefined },
+        h('label', {
+          className: 'qkc-tools-toggle',
           title: toolsOn ? t('toolToggleOff') : t('toolToggleOn'),
-          onClick: () => setToolsEnabled(!toolsOn),
-        }, h('span', {
-          className: `qkc-tools-toggle-box${toolsOn ? ' qkc-tools-toggle-on' : ''}`,
-          'aria-hidden': true,
-        }, toolsOn ? h('span', { className: 'qkc-tools-toggle-check' }) : null)),
-        h(ChatButton, {
-          className: 'qkc-tools-trigger', variant: 'outline', disabled: chat.streaming,
-          'aria-expanded': open, 'aria-controls': dialogId, 'aria-haspopup': 'dialog',
+        }, h('input', {
+          type: 'checkbox', checked: toolsOn, disabled: chat.streaming,
+          'aria-label': t('toolsEnabled'),
+          onChange: event => setToolsEnabled(event.target.checked),
+        })),
+        h('button', {
+          type: 'button', className: 'qkc-tools-trigger', disabled: !canOpen,
+          'aria-expanded': open, 'aria-controls': open ? dialogId : undefined,
+          'aria-haspopup': 'dialog',
           title: toolsOn ? t('toolsHint') : t('toolsOffHint'),
           onClick: () => {
             if (!open) { setFilter(''); void loadTools(); }
             setOpen(!open);
           },
-        }, label)),
+        },
+          h('span', { className: 'qkc-tools-caption' },
+            h('span', null, label),
+            // Size the same grid cell for both states and the widest tool count.
+            h('span', { 'aria-hidden': true }, offLabel),
+            h('span', { 'aria-hidden': true }, `${toolsLabel} · ${MAX_SELECTED_TOOLS}`)),
+          h('span', { className: 'qkc-tools-chevron', 'aria-hidden': true }))),
       open ? h('div', {
         className: 'qkc-tools-popover',
         id: dialogId, role: 'dialog', 'aria-label': t('tools'),
@@ -1050,11 +1054,7 @@ window.__ModuleLoader__.load({
           onChange: event => setFilter(event.target.value),
         }),
         h('div', { className: 'qkc-tools-list' }, list),
-        hints.length > 0 ? h('div', { className: 'qkc-tools-hints' }, hints.map(key => h('p', {
-          key,
-          className: 'qkc-tools-hint',
-          ...(key === 'toolsOffHint' ? { role: 'status' } : {}),
-        }, t(key)))) : null) : null);
+        hint ? h('p', { className: 'qkc-tools-hint' }, t(hint)) : null) : null);
     }
 
     /** Reasoning-effort picker; hidden until the route's efforts are known. */
@@ -1393,46 +1393,66 @@ window.__ModuleLoader__.load({
   background: var(--dsw-alias-bg-layer-1);
   box-shadow: 0 6px 24px color-mix(in srgb, var(--dsw-alias-label-primary) 14%, transparent);
 }
-.qkc-tools-group { display: inline-flex; align-items: stretch; min-width: 0; }
-.qkc-tools-toggle {
+.qkc-tools-group {
   display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  min-width: 30px;
-  padding-inline: 8px;
-  border-start-end-radius: 0;
-  border-end-end-radius: 0;
+  align-items: stretch;
+  border: 1px solid var(--dsw-alias-border-l2);
+  border-radius: var(--dsw-radius-md, 8px);
+  background: var(--dsw-alias-bg-layer-1);
+}
+.qkc-tools-toggle {
+  display: grid;
+  place-items: center;
+  inline-size: 31px;
+  border-inline-end: 1px solid var(--dsw-alias-border-l2);
+  border-start-start-radius: inherit;
+  border-end-start-radius: inherit;
+}
+.qkc-tools-toggle input {
+  inline-size: 14px;
+  block-size: 14px;
+  margin: 0;
+  accent-color: var(--dsw-alias-state-business-primary);
+  cursor: inherit;
 }
 .qkc-tools-trigger {
-  white-space: nowrap;
-  border-start-start-radius: 0;
-  border-end-start-radius: 0;
-  border-inline-start: 0;
+  display: grid;
+  grid-template-columns: 1fr 8px;
+  align-items: center;
+  gap: 6px;
+  min-block-size: 26px;
+  padding: 0 9px;
+  border: 0;
+  border-start-end-radius: inherit;
+  border-end-end-radius: inherit;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1;
+  text-align: start;
 }
-.qkc-tools-toggle-box {
-  box-sizing: border-box;
-  display: inline-grid;
-  place-items: center;
-  width: 14px;
-  height: 14px;
-  border: 1.5px solid currentColor;
-  border-radius: 3px;
-  opacity: 0.68;
+.qkc-tools-trigger:disabled { color: var(--dsw-alias-label-secondary); cursor: default; }
+.qkc-tools-toggle:has(input:enabled), .qkc-tools-trigger:enabled { cursor: pointer; }
+.qkc-tools-toggle:has(input:enabled):hover, .qkc-tools-trigger:enabled:hover { background: var(--qkc-accent-surface); }
+.qkc-tools-toggle input:focus-visible, .qkc-tools-trigger:focus-visible {
+  outline: 2px solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
+  outline-offset: 2px;
 }
-.qkc-tools-toggle-box.qkc-tools-toggle-on {
-  color: var(--dsw-alias-bg-base);
-  border-color: var(--dsw-alias-state-business-primary);
-  background: var(--dsw-alias-state-business-primary);
-  opacity: 1;
+.qkc-tools-caption { display: grid; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.qkc-tools-caption > span { grid-area: 1 / 1; }
+.qkc-tools-caption > [aria-hidden] { visibility: hidden; }
+.qkc-tools-chevron {
+  justify-self: center;
+  inline-size: 5px;
+  block-size: 5px;
+  border-right: 1.5px solid currentColor;
+  border-bottom: 1.5px solid currentColor;
+  transform: translateY(-1px) rotate(45deg);
 }
-.qkc-tools-toggle-check {
-  width: 7px;
-  height: 4px;
-  border-inline-start: 2px solid currentColor;
-  border-block-end: 2px solid currentColor;
-  transform: rotate(-45deg) translateY(-1px);
-}
-.qkc-tools-hints { display: grid; gap: 2px; margin-top: 4px; }
+.qkc-tools-trigger[aria-expanded="true"] .qkc-tools-chevron { transform: translateY(1px) rotate(225deg); }
+.qkc-tools-group[data-tools-off] .qkc-tools-chevron { visibility: hidden; }
 .qkc-tool-filter {
   width: 100%;
   min-height: 32px;
@@ -1446,7 +1466,7 @@ window.__ModuleLoader__.load({
   font-size: 12px;
 }
 .qkc-tools-list { max-height: min(245px, 38vh); overflow-y: auto; overscroll-behavior: contain; }
-.qkc-tools-hint { margin: 0 2px; font-size: 11px; line-height: 1.4; color: var(--dsw-alias-label-secondary); }
+.qkc-tools-hint { margin: 4px 2px 0; font-size: 11px; line-height: 1.4; color: var(--dsw-alias-label-secondary); }
 .qkc-tool-option { display: flex; align-items: start; gap: 8px; padding: 7px 6px; border-radius: 6px; }
 .qkc-tool-option:hover { background: color-mix(in srgb, var(--dsw-alias-label-primary) 6%, transparent); }
 .qkc-tool-option input { margin: 2px 0 0; accent-color: var(--dsw-alias-state-business-primary); }
