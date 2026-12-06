@@ -21,6 +21,8 @@ window.__ModuleLoader__.load({
     const Button = ui?.Button;
     const Switch = ui?.Switch;
     const PlusIcon = ui?.IconPlusOutlineRegular;
+    const FenceCodeBlock = ui?.FenceCodeBlock;
+    const FenceMathBlock = ui?.FenceMathBlock;
 
     const NS = 'dshQuickChat';
     const PANEL_ID = 'dsh-quick-chat';
@@ -84,6 +86,9 @@ window.__ModuleLoader__.load({
       toolStopped: 'Stopped',
       toolUnavailable: 'Unavailable',
       toolSources: 'Sources',
+      copyCode: 'Copy',
+      codeCopied: 'Copied',
+      codeCopyFailed: 'Copy failed',
       settingsHelp: 'Choose which tools a quick chat may run. Save them here, then turn them on in the Tools menu.',
       settingsScope: 'Allow tools you trust to run without a DSH session, workspace, or approval prompt.',
       settingsSearch: 'Availability follows the DSH web search provider for the selected model.',
@@ -145,6 +150,9 @@ window.__ModuleLoader__.load({
       toolStopped: '已停止',
       toolUnavailable: '不可用',
       toolSources: '来源',
+      copyCode: '复制',
+      codeCopied: '已复制',
+      codeCopyFailed: '复制失败',
       settingsHelp: '选择允许临时对话运行哪些工具。保存后可在「工具」菜单中勾选。',
       settingsScope: '请只允许你信任且可脱离 DSH 会话、工作区和审批独立运行的工具。',
       settingsSearch: '可用性取决于所选模型的 DSH 网页搜索服务。',
@@ -585,13 +593,17 @@ window.__ModuleLoader__.load({
       let i = 0;
       while (i < lines.length) {
         const line = lines[i];
+        const math = readDisplayMath(lines, i);
         if (/^\s*```/.test(line)) {
-          const lang = line.trim().replace(/^```/, '').trim();
+          const [lang] = line.trim().slice(3).trim().split(/\s+/, 1);
           const code = [];
           i++;
           while (i < lines.length && !/^\s*```/.test(lines[i])) { code.push(lines[i]); i++; }
           i++; // skip the closing fence (or run past the end)
           blocks.push({ type: 'code', lang, code: code.join('\n') });
+        } else if (math) {
+          blocks.push({ type: 'math', code: math.code, text: lines.slice(i, math.end).join('\n') });
+          i = math.end;
         } else if (/^\s*#{1,6}\s+/.test(line)) {
           const level = Math.min(line.match(/^\s*(#+)/)[1].length, 4);
           blocks.push({ type: 'heading', level, text: line.replace(/^\s*#+\s+/, '') });
@@ -629,7 +641,7 @@ window.__ModuleLoader__.load({
           const paragraph = [line];
           i++;
           while (i < lines.length && lines[i].trim() !== ''
-            && !/^\s*(```|#{1,6}\s|>|(-{3,}|\*{3,}|_{3,})\s*$|\|.*\|\s*$|([-*+]|\d+[.)])\s+)/.test(lines[i])) {
+            && !/^\s*(```|\$\$(?!\$)|#{1,6}\s|>|(-{3,}|\*{3,}|_{3,})\s*$|\|.*\|\s*$|([-*+]|\d+[.)])\s+)/.test(lines[i])) {
             paragraph.push(lines[i]);
             i++;
           }
@@ -639,12 +651,59 @@ window.__ModuleLoader__.load({
       return blocks;
     }
 
-    function renderMarkdown(text) {
+    function readDisplayMath(lines, start) {
+      const line = lines[start].trim();
+      if (!line.startsWith('$$')) return null;
+      const sameLine = /^\$\$(?!\$)(.+?)(?<!\\)\$\$$/.exec(line);
+      if (sameLine) return { code: sameLine[1].trim(), end: start + 1 };
+      if (line !== '$$') return null;
+      for (let i = start + 1; i < lines.length; i++) {
+        if (lines[i].trim() === '$$') return { code: lines.slice(start + 1, i).join('\n'), end: i + 1 };
+        if (/^\s*```/.test(lines[i])) break;
+      }
+      return null;
+    }
+
+    function PlainCodeBlock({ code, lang, t }) {
+      const [status, setStatus] = React.useState(null);
+      React.useEffect(() => {
+        if (!status) return;
+        const timeout = window.setTimeout(() => setStatus(null), 1600);
+        return () => window.clearTimeout(timeout);
+      }, [status]);
+      return h('div', { className: 'qkc-md-code-block' },
+        h('div', { className: 'qkc-md-code-header' },
+          h('span', null, lang),
+          h(ChatButton, {
+            className: 'qkc-md-code-copy',
+            onClick: async () => {
+              try {
+                await navigator.clipboard.writeText(code);
+                setStatus('codeCopied');
+              } catch {
+                setStatus('codeCopyFailed');
+              }
+            },
+          }, t(status ?? 'copyCode'))),
+        h('pre', { className: 'qkc-md-pre' }, h('code', { className: 'qkc-md-code' }, code)));
+    }
+
+    function renderMarkdown(text, streaming, t) {
       return h('div', { className: 'qkc-md' }, mdBlocks(text).map((block, index) => {
         switch (block.type) {
           case 'code':
-            return h('pre', { key: index, className: 'qkc-md-pre' },
-              h('code', { className: 'qkc-md-code' }, block.code));
+            return FenceCodeBlock
+              ? h(FenceCodeBlock, {
+                key: index, code: block.code, lang: block.lang || undefined, streaming,
+                labels: { copyLabel: t('copyCode'), copiedLabel: t('codeCopied') },
+              })
+              : h(PlainCodeBlock, { key: index, code: block.code, lang: block.lang, t });
+          case 'math': {
+            if (!FenceMathBlock) return h('p', { key: index, className: 'qkc-md-p' }, block.text);
+            // Markdown-escaped limits such as \sum\_{n} still denote subscripts.
+            const code = block.code.replace(/(\\(?:sum|prod|coprod|lim(?:inf|sup)?|[a-z]?int))\\_(?=\{)/g, '$1_');
+            return h('div', { key: index, className: 'qkc-md-math' }, h(FenceMathBlock, { code }));
+          }
           case 'heading': {
             const tag = `h${Math.min(block.level + 1, 5)}`; // h2..h5 inside a message
             return h(tag, { key: index, className: `qkc-md-h qkc-md-h${block.level}` }, renderInline(block.text));
@@ -652,7 +711,7 @@ window.__ModuleLoader__.load({
           case 'hr':
             return h('hr', { key: index, className: 'qkc-md-hr' });
           case 'quote':
-            return h('blockquote', { key: index, className: 'qkc-md-quote' }, renderMarkdown(block.text));
+            return h('blockquote', { key: index, className: 'qkc-md-quote' }, renderMarkdown(block.text, streaming, t));
           case 'table':
             return h('table', { key: index, className: 'qkc-md-table' },
               h('thead', {},
@@ -673,9 +732,9 @@ window.__ModuleLoader__.load({
       }));
     }
 
-    function renderMarkdownSafe(text) {
+    function renderMarkdownSafe(text, streaming, t) {
       try {
-        return renderMarkdown(text);
+        return renderMarkdown(text, streaming, t);
       } catch {
         return h('div', { className: 'qkc-md' }, text);
       }
@@ -777,7 +836,7 @@ window.__ModuleLoader__.load({
             : h('div', { key, className: 'qkc-tool-card', 'data-state': state, role: 'status' }, heading));
         }
         children.push(h('div', { key: 'text', className: 'qkc-text' },
-          message.text ? renderMarkdownSafe(message.text)
+          message.text ? renderMarkdownSafe(message.text, message.running, t)
             : (message.running && !message.reasoning && message.tools.size === 0
               ? h('span', { className: 'qkc-pending' }, t('thinking')) : null)));
         if (message.error) {
@@ -968,13 +1027,30 @@ window.__ModuleLoader__.load({
       const [filter, setFilter] = React.useState('');
       const root = React.useRef(null);
       const search = React.useRef(null);
+      const popover = React.useRef(null);
       const dialogId = React.useId();
       const toolsOn = chat.toolsEnabled;
       const canOpen = toolsOn && !chat.streaming;
       const open = canOpen && pickerOpen;
+      React.useLayoutEffect(() => {
+        if (!open) return;
+        const anchor = root.current;
+        const composer = anchor.closest('.qkc-composer');
+        const menu = popover.current;
+        const fit = () => {
+          const available = anchor.getBoundingClientRect().right - composer.getBoundingClientRect().left;
+          menu.style.maxWidth = `${available}px`;
+        };
+        fit();
+        const observer = new ResizeObserver(fit);
+        observer.observe(composer);
+        observer.observe(anchor.parentElement);
+        for (const control of anchor.parentElement.children) observer.observe(control);
+        return () => observer.disconnect();
+      }, [open]);
       React.useEffect(() => {
         if (!open) return;
-        search.current?.focus();
+        search.current?.focus({ preventScroll: true });
         const dismiss = (event) => {
           if (!root.current?.contains(event.target)) setOpen(false);
         };
@@ -1045,7 +1121,7 @@ window.__ModuleLoader__.load({
             h('span', { 'aria-hidden': true }, `${toolsLabel} · ${MAX_SELECTED_TOOLS}`)),
           h('span', { className: 'qkc-tools-chevron', 'aria-hidden': true }))),
       open ? h('div', {
-        className: 'qkc-tools-popover',
+        ref: popover, className: 'qkc-tools-popover',
         id: dialogId, role: 'dialog', 'aria-label': t('tools'),
       },
         h('input', {
@@ -1375,6 +1451,7 @@ window.__ModuleLoader__.load({
 .qkc-composer-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; margin-top: 6px; }
 .qkc-send-controls { display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: 6px 10px; max-width: 100%; margin-inline-start: auto; }
 .qkc-send, .qkc-stop { flex-shrink: 0; white-space: nowrap; }
+.qkc-tools { display: flex; position: relative; }
 .qkc-tools-popover {
   position: absolute;
   inset-inline-end: 0;
@@ -1382,7 +1459,7 @@ window.__ModuleLoader__.load({
   z-index: 6;
   display: grid;
   gap: 6px;
-  width: min(350px, 100%);
+  width: 350px;
   max-height: min(70vh, 560px);
   overflow-y: auto;
   overscroll-behavior: contain;
@@ -1548,7 +1625,12 @@ window.__ModuleLoader__.load({
 .qkc-md-list li { margin: 2px 0; white-space: pre-wrap; }
 .qkc-md-quote { margin: 6px 0; padding: 2px 10px; border-left: 3px solid var(--dsw-alias-border-l2); color: var(--dsw-alias-label-secondary); }
 .qkc-md-hr { border: none; border-top: 1px solid var(--dsw-alias-border-l1); margin: 10px 0; }
-.qkc-md-pre { margin: 6px 0; padding: 8px 10px; background: var(--dsw-alias-bg-layer-2); border: 1px solid var(--dsw-alias-border-l1); border-radius: 8px; overflow-x: auto; }
+.qkc-md-math { overflow-x: auto; }
+.qkc-md-math > .katex-display { width: max-content; min-width: 100%; }
+.qkc-md-code-block { margin: 6px 0; background: var(--dsw-alias-bg-layer-2); border: 1px solid var(--dsw-alias-border-l1); border-radius: 8px; }
+.qkc-md-code-header { display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 4px 8px; border-bottom: 1px solid var(--dsw-alias-border-l1); font-size: 12px; color: var(--dsw-alias-label-secondary); }
+.qkc-md-code-copy { flex-shrink: 0; }
+.qkc-md-pre { margin: 0; padding: 8px 10px; overflow-x: auto; }
 .qkc-md-code { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12px; line-height: 1.5; white-space: pre; }
 .qkc-md-inline-code { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12px; background: var(--dsw-alias-bg-layer-2); border: 1px solid var(--dsw-alias-border-l1); border-radius: 4px; padding: 0 4px; }
 .qkc-md-table { border-collapse: collapse; margin: 6px 0; font-size: 12px; display: block; overflow-x: auto; max-width: 100%; }
