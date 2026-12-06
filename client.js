@@ -554,7 +554,18 @@ window.__ModuleLoader__.load({
 
     // ---------- lightweight Markdown renderer (safe: no HTML anywhere) ----------
 
-    const INLINE_RE = /(`[^`\n]+`)|(\*\*[^*\n]+\*\*)|(__[^_\n]+__)|(\*[^*\n]+\*)|(~~[^~\n]+~~)|(\[[^\]\n]*\]\([^)\s]+\))|(https?:\/\/[^\s<>()"']+)/g;
+    const CODE_FENCE_RE = /^\s*(`{3,}|~{3,})\s*(\S*)/;
+    const CLOSING_CODE_FENCE_RE = /^\s*(`{3,}|~{3,})\s*$/;
+    const INLINE_RE = new RegExp([
+      /(?<![\\`])(?<ticks>`+)(?!`)(?<code>.+?)(?<!`)\k<ticks>(?!`)/,
+      /(?<![\\$])\$(?![\s$])(?<dollars>(?:\\.|[^\\$\n])+?)(?<!\s)\$(?![$\d])/,
+      /(?<!\\)\\\((?<latex>.+?)\\\)/,
+      /(?<bold>\*\*[^*\n]+\*\*|__[^_\n]+__)/,
+      /(?<em>\*[^*\n]+\*)/,
+      /(?<strike>~~[^~\n]+~~)/,
+      /(?<link>\[[^\]\n]*\]\([^)\s]+\))/,
+      /https?:\/\/[^\s<>()"']+/,
+    ].map(pattern => pattern.source).join('|'), 'g');
 
     function renderInline(text) {
       const children = [];
@@ -564,22 +575,26 @@ window.__ModuleLoader__.load({
       // shared exec() loop would — and did, looping forever.
       for (const match of text.matchAll(INLINE_RE)) {
         const token = match[0];
+        const { code, dollars, latex, bold, em, strike, link } = match.groups;
         if (match.index > last) children.push(text.slice(last, match.index));
-        if (match[1]) {
-          children.push(h('code', { key: children.length, className: 'qkc-md-inline-code' }, token.slice(1, -1)));
-        } else if (match[2] || match[3]) {
-          children.push(h('strong', { key: children.length }, renderInline(token.slice(2, -2))));
-        } else if (match[4]) {
-          children.push(h('em', { key: children.length }, renderInline(token.slice(1, -1))));
-        } else if (match[5]) {
-          children.push(h('del', { key: children.length }, renderInline(token.slice(2, -2))));
-        } else if (match[6]) {
+        const key = children.length;
+        if (code !== undefined) {
+          children.push(h('code', { key, className: 'qkc-md-inline-code' }, code));
+        } else if (dollars || latex) {
+          children.push(h(MathFormula, { key, code: dollars ?? latex, source: token, inline: true }));
+        } else if (bold) {
+          children.push(h('strong', { key }, renderInline(token.slice(2, -2))));
+        } else if (em) {
+          children.push(h('em', { key }, renderInline(token.slice(1, -1))));
+        } else if (strike) {
+          children.push(h('del', { key }, renderInline(token.slice(2, -2))));
+        } else if (link) {
           const split = token.indexOf('](');
           const label = token.slice(1, split);
           const href = token.slice(split + 2, -1);
-          children.push(h('a', { key: children.length, href, target: '_blank', rel: 'noreferrer' }, label || href));
+          children.push(h('a', { key, href, target: '_blank', rel: 'noreferrer' }, label || href));
         } else {
-          children.push(h('a', { key: children.length, href: token, target: '_blank', rel: 'noreferrer' }, token));
+          children.push(h('a', { key, href: token, target: '_blank', rel: 'noreferrer' }, token));
         }
         last = match.index + token.length;
       }
@@ -593,12 +608,18 @@ window.__ModuleLoader__.load({
       let i = 0;
       while (i < lines.length) {
         const line = lines[i];
+        const codeFence = CODE_FENCE_RE.exec(line);
         const math = readDisplayMath(lines, i);
-        if (/^\s*```/.test(line)) {
-          const [lang] = line.trim().slice(3).trim().split(/\s+/, 1);
+        if (codeFence) {
+          const [, fence, lang] = codeFence;
           const code = [];
           i++;
-          while (i < lines.length && !/^\s*```/.test(lines[i])) { code.push(lines[i]); i++; }
+          while (i < lines.length) {
+            const closer = CLOSING_CODE_FENCE_RE.exec(lines[i])?.[1];
+            if (closer?.[0] === fence[0] && closer.length >= fence.length) break;
+            code.push(lines[i]);
+            i++;
+          }
           i++; // skip the closing fence (or run past the end)
           blocks.push({ type: 'code', lang, code: code.join('\n') });
         } else if (math) {
@@ -637,11 +658,16 @@ window.__ModuleLoader__.load({
           blocks.push({ type: 'list', ordered, items });
         } else if (line.trim() === '') {
           i++;
+        } else if (looksLikeMath(line)) {
+          blocks.push({ type: 'math', code: line.trim(), text: line });
+          i++;
         } else {
           const paragraph = [line];
           i++;
           while (i < lines.length && lines[i].trim() !== ''
-            && !/^\s*(```|\$\$(?!\$)|#{1,6}\s|>|(-{3,}|\*{3,}|_{3,})\s*$|\|.*\|\s*$|([-*+]|\d+[.)])\s+)/.test(lines[i])) {
+            && !CODE_FENCE_RE.test(lines[i])
+            && !/^\s*(\$\$(?!\$)|\\\[|#{1,6}\s|>|(-{3,}|\*{3,}|_{3,})\s*$|\|.*\|\s*$|([-*+]|\d+[.)])\s+)/.test(lines[i])
+            && !looksLikeMath(lines[i])) {
             paragraph.push(lines[i]);
             i++;
           }
@@ -653,15 +679,45 @@ window.__ModuleLoader__.load({
 
     function readDisplayMath(lines, start) {
       const line = lines[start].trim();
-      if (!line.startsWith('$$')) return null;
-      const sameLine = /^\$\$(?!\$)(.+?)(?<!\\)\$\$$/.exec(line);
-      if (sameLine) return { code: sameLine[1].trim(), end: start + 1 };
-      if (line !== '$$') return null;
+      const sameLine = /^\$\$(?!\$)(.+?)(?<!\\)\$\$$|^\\\[(.+?)\\\]$/.exec(line);
+      if (sameLine) return { code: (sameLine[1] ?? sameLine[2]).trim(), end: start + 1 };
+      const closer = line === '$$' ? '$$' : line === '\\[' ? '\\]' : null;
+      if (!closer) return null;
       for (let i = start + 1; i < lines.length; i++) {
-        if (lines[i].trim() === '$$') return { code: lines.slice(start + 1, i).join('\n'), end: i + 1 };
-        if (/^\s*```/.test(lines[i])) break;
+        if (lines[i].trim() === closer) return { code: lines.slice(start + 1, i).join('\n'), end: i + 1 };
+        if (CODE_FENCE_RE.test(lines[i])) break;
       }
       return null;
+    }
+
+    function looksLikeMath(line) {
+      if (/[`$]/.test(line) || !/^\s*[\w\\({\u0370-\u03ff-]/.test(line)) return false;
+      if (!/[=^_≤≥≠≈]|\\[A-Za-z]+/.test(line)) return false;
+      // Bare formulas may contain commands, but ordinary sentences should stay as prose.
+      const remainder = line.replace(/\\(?:text|operatorname)\{[^{}]*\}|\\[A-Za-z]+/g, '');
+      return !/[A-Za-z]{3,}|[^\x00-\x7f\u0370-\u03ff\u2200-\u22ff]/.test(remainder);
+    }
+
+    function MathFormula({ code, source, inline = false }) {
+      const ref = React.useRef(null);
+      const [failedCode, setFailedCode] = React.useState(null);
+      // Markdown-escaped limits such as \sum\_{n} still denote subscripts.
+      const tex = code.replace(/(\\(?:sum|prod|coprod|lim(?:inf|sup)?|[a-z]?int))\\_(?=\{)/g, '$1_');
+      React.useLayoutEffect(() => {
+        const formula = ref.current;
+        if (!formula) return;
+        const unknownCommand = [...formula.querySelectorAll('mstyle[mathcolor="#cc0000"] mtext')]
+          .some(node => /^\\[A-Za-z]+$/.test(node.textContent));
+        if (!formula.querySelector('.katex') || formula.querySelector('.katex-error, merror') || unknownCommand) {
+          setFailedCode(tex);
+        }
+      }, [tex]);
+      if (!FenceMathBlock || failedCode === tex) {
+        return inline ? source : h('p', { className: 'qkc-md-p' }, source);
+      }
+      return h(inline ? 'span' : 'div', {
+        ref, className: inline ? 'qkc-md-math-inline' : 'qkc-md-math',
+      }, h(FenceMathBlock, { code: inline ? '\\textstyle ' + tex : tex }));
     }
 
     function PlainCodeBlock({ code, lang, t }) {
@@ -698,12 +754,8 @@ window.__ModuleLoader__.load({
                 labels: { copyLabel: t('copyCode'), copiedLabel: t('codeCopied') },
               })
               : h(PlainCodeBlock, { key: index, code: block.code, lang: block.lang, t });
-          case 'math': {
-            if (!FenceMathBlock) return h('p', { key: index, className: 'qkc-md-p' }, block.text);
-            // Markdown-escaped limits such as \sum\_{n} still denote subscripts.
-            const code = block.code.replace(/(\\(?:sum|prod|coprod|lim(?:inf|sup)?|[a-z]?int))\\_(?=\{)/g, '$1_');
-            return h('div', { key: index, className: 'qkc-md-math' }, h(FenceMathBlock, { code }));
-          }
+          case 'math':
+            return h(MathFormula, { key: index, code: block.code, source: block.text });
           case 'heading': {
             const tag = `h${Math.min(block.level + 1, 5)}`; // h2..h5 inside a message
             return h(tag, { key: index, className: `qkc-md-h qkc-md-h${block.level}` }, renderInline(block.text));
@@ -1311,16 +1363,17 @@ window.__ModuleLoader__.load({
               : rows)),
         h('footer', { className: 'qkc-footer' },
           h('div', { className: 'qkc-composer qkc-content-width' },
-            h('textarea', {
-              className: 'qkc-input',
-              ref: inputRef,
-              value: draft,
-              placeholder: t('placeholder'),
-              'aria-label': t('placeholder'),
-              onChange: (event) => setDraft(event.target.value),
-              onKeyDown,
-              rows: 2,
-            }),
+            h('div', { className: 'qkc-input-wrap', 'data-draft': draft },
+              h('textarea', {
+                className: 'qkc-input',
+                ref: inputRef,
+                value: draft,
+                placeholder: t('placeholder'),
+                'aria-label': t('placeholder'),
+                onChange: (event) => setDraft(event.target.value),
+                onKeyDown,
+                rows: 1,
+              })),
             h('div', { className: 'qkc-composer-actions' },
               h('span', { className: 'qkc-hint' }, t('hint')),
               h('div', { className: 'qkc-send-controls' },
@@ -1431,21 +1484,30 @@ window.__ModuleLoader__.load({
   border-color: color-mix(in srgb, var(--dsw-alias-state-business-primary) 72%, var(--dsw-alias-border-l2));
   box-shadow: 0 0 0 2px color-mix(in srgb, var(--dsw-alias-state-business-primary) 12%, transparent);
 }
-.qkc-input {
+.qkc-input-wrap { display: grid; grid-template-columns: minmax(0, 1fr); }
+.qkc-input, .qkc-input-wrap::after {
+  grid-area: 1 / 1;
   box-sizing: border-box;
-  display: block;
   width: 100%;
-  min-height: 44px;
-  max-height: 140px;
+  min-height: 36px;
+  max-height: min(var(--dsh-composer-text-max-height, 336px), 50vh);
   padding: 2px;
   border: 0;
-  outline: none;
-  resize: none;
-  background: transparent;
-  color: inherit;
   font: inherit;
   font-size: 14px;
   line-height: 22px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+/* A trailing space keeps the final empty line measurable. */
+.qkc-input-wrap::after { content: attr(data-draft) " "; visibility: hidden; overflow: hidden; }
+.qkc-input {
+  align-self: stretch;
+  outline: none;
+  resize: none;
+  overflow-y: auto;
+  background: transparent;
+  color: inherit;
 }
 .qkc-input::placeholder { color: var(--dsw-alias-label-secondary); }
 .qkc-composer-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; margin-top: 6px; }
@@ -1627,6 +1689,8 @@ window.__ModuleLoader__.load({
 .qkc-md-hr { border: none; border-top: 1px solid var(--dsw-alias-border-l1); margin: 10px 0; }
 .qkc-md-math { overflow-x: auto; }
 .qkc-md-math > .katex-display { width: max-content; min-width: 100%; }
+.qkc-md-math-inline { display: inline-block; max-inline-size: 100%; overflow-x: auto; vertical-align: middle; }
+.qkc-md-math-inline > .katex-display { margin: 0; }
 .qkc-md-code-block { margin: 6px 0; background: var(--dsw-alias-bg-layer-2); border: 1px solid var(--dsw-alias-border-l1); border-radius: 8px; }
 .qkc-md-code-header { display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 4px 8px; border-bottom: 1px solid var(--dsw-alias-border-l1); font-size: 12px; color: var(--dsw-alias-label-secondary); }
 .qkc-md-code-copy { flex-shrink: 0; }
