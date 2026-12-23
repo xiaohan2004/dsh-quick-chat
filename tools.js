@@ -19,7 +19,10 @@ export function readToolSelection(names) {
 
 export async function toolCatalog(tools, web, approvedNames, provider, signal) {
   const approved = new Set(approvedNames)
-  const definitions = tools.schemas().map(schema => ({ schema, definition: tools.get(schema.name) }))
+  // DSH 0.3 exposes definitions directly from the unscoped registry.
+  const definitions = typeof tools.schemas === 'function'
+    ? tools.schemas().map(schema => ({ schema, definition: tools.get(schema.name) }))
+    : tools.getAll().map(definition => ({ schema: definition, definition }))
   let searchReady = false
   if (provider && typeof web?.searchReady === 'function'
     && definitions.some(({ schema }) => schema.name === WEB_SEARCH)) {
@@ -40,7 +43,9 @@ export async function toolCatalog(tools, web, approvedNames, provider, signal) {
   for (const { schema, definition } of definitions) {
     const { name, description, parameters } = schema
     if (!definition || tools.get(name) !== definition) continue
-    const executable = tools.executable(name)
+    const executable = typeof tools.executable === 'function'
+      ? tools.executable(name)
+      : name !== WEB_SEARCH && typeof definition.execute === 'function' && definition.host !== 'bound'
     const useSearchService = name === WEB_SEARCH && !executable
     let unavailable
     if (useSearchService) {

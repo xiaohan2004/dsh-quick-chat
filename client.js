@@ -720,27 +720,48 @@ window.__ModuleLoader__.load({
       }, h(FenceMathBlock, { code: inline ? '\\textstyle ' + tex : tex }));
     }
 
-    function PlainCodeBlock({ code, lang, t }) {
+    function usePlainCopy(text) {
       const [status, setStatus] = React.useState(null);
       React.useEffect(() => {
         if (!status) return;
         const timeout = window.setTimeout(() => setStatus(null), 1600);
         return () => window.clearTimeout(timeout);
       }, [status]);
+      return {
+        copied: status === 'codeCopied',
+        failed: status === 'codeCopyFailed',
+        async onCopy() {
+          try {
+            await navigator.clipboard.writeText(text);
+            setStatus('codeCopied');
+          } catch {
+            setStatus('codeCopyFailed');
+          }
+        },
+      };
+    }
+
+    const useAnswerCopy = ui?.useClipboardCopy ?? usePlainCopy;
+    function AnswerCopy({ text, t }) {
+      const { copied, failed, onCopy } = useAnswerCopy(text);
+      const label = t(failed ? 'codeCopyFailed' : copied ? 'codeCopied' : 'copyCode');
+      const Icon = copied ? ui?.IconCheckOutlineRegular : ui?.IconCopyOutlineRegular;
+      const button = h('button', {
+        type: 'button', className: 'qkc-answer-copy', onClick: onCopy,
+        'aria-label': label, title: ui?.Tooltip ? undefined : label,
+      }, Icon ? h(Icon) : copied ? '✓' : '⧉');
+      return ui?.Tooltip ? h(ui.Tooltip, { label, side: 'bottom' }, button) : button;
+    }
+
+    function PlainCodeBlock({ code, lang, t }) {
+      const { copied, failed, onCopy } = usePlainCopy(code);
       return h('div', { className: 'qkc-md-code-block' },
         h('div', { className: 'qkc-md-code-header' },
           h('span', null, lang),
           h(ChatButton, {
             className: 'qkc-md-code-copy',
-            onClick: async () => {
-              try {
-                await navigator.clipboard.writeText(code);
-                setStatus('codeCopied');
-              } catch {
-                setStatus('codeCopyFailed');
-              }
-            },
-          }, t(status ?? 'copyCode'))),
+            onClick: onCopy,
+          }, t(failed ? 'codeCopyFailed' : copied ? 'codeCopied' : 'copyCode'))),
         h('pre', { className: 'qkc-md-pre' }, h('code', { className: 'qkc-md-code' }, code)));
     }
 
@@ -894,7 +915,9 @@ window.__ModuleLoader__.load({
         if (message.error) {
           children.push(h('div', { key: 'error', className: 'qkc-error' }, `${t('errorPrefix')}: ${message.error}`));
         }
-        children.push(h(StatsRow, { key: 'stats', message, t }));
+        children.push(h('div', { key: 'footer', className: 'qkc-answer-footer' },
+          !message.running && message.text?.trim() ? h(AnswerCopy, { text: message.text, t }) : null,
+          h(StatsRow, { message, t })));
       } else {
         children.push(h('div', { key: 'text', className: 'qkc-text' }, message.text));
       }
@@ -1220,7 +1243,7 @@ window.__ModuleLoader__.load({
     }
 
     /** Feed DSH's model menu a local directory, without invoking its session-bound selector. */
-    function QuickChatModelMenu({ component: NativeModelPicker, modelText, resolveText }) {
+    function QuickChatModelMenu({ component: NativeModelPicker, modelText, resolveText, useMobile, useDocumentPortal }) {
       const route = currentRoute();
       const [currentProvider, currentModel] = route ?? [];
       const { catalog, catalogFailed } = chat;
@@ -1272,6 +1295,8 @@ window.__ModuleLoader__.load({
         return { ok: true, value: undefined };
       }, []);
       return h(NativeModelPicker, {
+        useMobile,
+        useDocumentPortal,
         available: true,
         locked: chat.streaming,
         directory,
@@ -1283,7 +1308,7 @@ window.__ModuleLoader__.load({
       });
     }
 
-    function DshQuickChatPanel({ t, getModelMenu, modelText, resolveText }) {
+    function DshQuickChatPanel({ t, getModelMenu, modelText, resolveText, useMobile, useDocumentPortal }) {
       const [, force] = React.useReducer((x) => x + 1, 0);
       const listRef = React.useRef(null);
       const inputRef = React.useRef(null);
@@ -1339,7 +1364,11 @@ window.__ModuleLoader__.load({
         h(MessageRow, { key: index, message, t }));
       const nativeModelMenu = getModelMenu();
       const picker = nativeModelMenu
-        ? h(QuickChatModelMenu, { component: nativeModelMenu, modelText, resolveText })
+        ? h(QuickChatModelMenu, {
+            component: nativeModelMenu, modelText, resolveText,
+            useMobile: useMobile ?? (() => false),
+            useDocumentPortal: useDocumentPortal ?? (() => React.Fragment),
+          })
         : [h(ModelPicker, { key: 'model', t }), h(ThinkingPicker, { key: 'effort', t })];
 
       return h('section', { className: 'qkc-panel', 'aria-label': t('title') },
@@ -1672,7 +1701,17 @@ window.__ModuleLoader__.load({
 .qkc-chevron { display: inline-block; transition: transform 120ms ease; font-size: 10px; }
 .qkc-chevron.qkc-open { transform: rotate(90deg); }
 .qkc-reasoning-body { margin-top: 4px; padding: 6px 10px; border-left: 2px solid var(--dsw-alias-border-l2); font-size: 11px; line-height: 1.5; color: var(--dsw-alias-label-secondary); white-space: pre-wrap; overflow-wrap: anywhere; max-height: 200px; overflow-y: auto; }
-.qkc-stats { margin-top: 8px; font-size: 11px; font-variant-numeric: tabular-nums; color: var(--dsw-alias-label-secondary); display: flex; flex-wrap: wrap; column-gap: 9px; row-gap: 2px; }
+.qkc-answer-footer { display: flex; align-items: center; gap: 8px; margin-top: 8px; }
+.qkc-answer-footer:empty { display: none; }
+.qkc-answer-copy {
+  display: inline-flex; align-items: center; justify-content: center; flex: none;
+  width: calc(28px + var(--dsh-content-font-delta, 0px)); aspect-ratio: 1;
+  padding: 6px; border: 0; border-radius: var(--dsw-radius-sm, 6px); cursor: pointer;
+  color: var(--dsw-alias-label-tertiary, currentColor); background: transparent;
+}
+.qkc-answer-copy svg { width: calc(15px + var(--dsh-content-font-delta, 0px)); height: auto; }
+.qkc-answer-copy:hover { background: color-mix(in srgb, currentColor 10%, transparent); color: var(--dsw-alias-label-primary); }
+.qkc-stats { font-size: 11px; font-variant-numeric: tabular-nums; color: var(--dsw-alias-label-secondary); display: flex; flex-wrap: wrap; column-gap: 9px; row-gap: 2px; }
 .qkc-stat { white-space: nowrap; }
 .qkc-stat-sep { opacity: 0.55; }
 .qkc-md > :first-child { margin-top: 0; }
