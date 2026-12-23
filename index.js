@@ -128,9 +128,10 @@ export function apply(ctx, config = {}) {
   }
   const approvedTools = () => config.standaloneTools?.get() ?? []
 
-  function admit(req, res) {
-    const admission = connection.admit(req)
-    const status = admission.rejection ?? (admission.peer.principal.kind === 'owner' ? undefined : 403)
+  function admit(req, res, peer) {
+    // DSH 0.3 authenticates the request before dispatch. Older hosts pass no peer.
+    const admission = peer === undefined ? connection.admit(req) : { peer }
+    const status = admission.rejection ?? (admission.peer?.principal?.kind === 'owner' ? undefined : 403)
     if (status === undefined) return true
     res.writeHead(status)
     res.end()
@@ -245,13 +246,13 @@ export function apply(ctx, config = {}) {
     const disposeEvents = webServer.register({
       kind: 'exact',
       path: EVENTS_PATH,
-      handler: (req, res) => {
+      handler: (req, res, peer) => {
         if (req.method !== 'GET') {
           res.writeHead(405, { allow: 'GET' })
           res.end()
           return
         }
-        if (!admit(req, res)) return
+        if (!admit(req, res, peer)) return
         res.writeHead(200, {
           'content-type': 'text/event-stream; charset=utf-8',
           'cache-control': 'no-cache, no-transform',
@@ -365,13 +366,13 @@ export function apply(ctx, config = {}) {
     const disposeTools = webServer.register({
       kind: 'exact',
       path: TOOLS_PATH,
-      handler: async (req, res) => {
+      handler: async (req, res, peer) => {
         if (req.method !== 'GET') {
           res.writeHead(405, { allow: 'GET' })
           res.end()
           return
         }
-        if (!admit(req, res)) return
+        if (!admit(req, res, peer)) return
         const provider = new URL(req.url, 'http://dsh.internal').searchParams.get('provider') ?? defaultSelection()?.provider
         const headers = { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' }
         if (provider && !llm.listProviders().some(entry => entry.id === provider)) {
@@ -393,13 +394,13 @@ export function apply(ctx, config = {}) {
     const disposeChat = webServer.register({
       kind: 'exact',
       path: CHAT_PATH,
-      handler: async (req, res) => {
+      handler: async (req, res, peer) => {
         if (req.method !== 'POST') {
           res.writeHead(405, { allow: 'POST' })
           res.end()
           return
         }
-        if (!admit(req, res)) return
+        if (!admit(req, res, peer)) return
         if (!/^application\/json(?:\s*;|$)/i.test(req.headers['content-type'] ?? '')) {
           res.writeHead(415)
           res.end()
