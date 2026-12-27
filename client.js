@@ -1243,6 +1243,18 @@ window.__ModuleLoader__.load({
     }
 
     /** Feed DSH's model menu a local directory, without invoking its session-bound selector. */
+    // Quick chat has no session or agent team. Apply the host selector to absent state.
+    function useEmptyProjection(_name, select) {
+      return select(undefined);
+    }
+
+    // Keep the composer usable if a future host changes its session-only picker.
+    class ModelMenuBoundary extends React.Component {
+      state = { failed: false };
+      static getDerivedStateFromError() { return { failed: true }; }
+      render() { return this.state.failed ? this.props.fallback : this.props.children; }
+    }
+
     function QuickChatModelMenu({ component: NativeModelPicker, modelText, resolveText, useMobile, useDocumentPortal }) {
       const route = currentRoute();
       const [currentProvider, currentModel] = route ?? [];
@@ -1295,6 +1307,7 @@ window.__ModuleLoader__.load({
         return { ok: true, value: undefined };
       }, []);
       return h(NativeModelPicker, {
+        useProjection: useEmptyProjection,
         useMobile,
         useDocumentPortal,
         available: true,
@@ -1363,13 +1376,14 @@ window.__ModuleLoader__.load({
       const rows = chat.messages.map((message, index) =>
         h(MessageRow, { key: index, message, t }));
       const nativeModelMenu = getModelMenu();
+      const fallback = [h(ModelPicker, { key: 'model', t }), h(ThinkingPicker, { key: 'effort', t })];
       const picker = nativeModelMenu
-        ? h(QuickChatModelMenu, {
+        ? h(ModelMenuBoundary, { fallback }, h(QuickChatModelMenu, {
             component: nativeModelMenu, modelText, resolveText,
             useMobile: useMobile ?? (() => false),
             useDocumentPortal: useDocumentPortal ?? (() => React.Fragment),
-          })
-        : [h(ModelPicker, { key: 'model', t }), h(ThinkingPicker, { key: 'effort', t })];
+          }))
+        : fallback;
 
       return h('section', { className: 'qkc-panel', 'aria-label': t('title') },
         h('header', { className: 'qkc-header' },
