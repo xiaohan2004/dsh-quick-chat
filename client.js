@@ -45,6 +45,7 @@ window.__ModuleLoader__.load({
       stop: 'Stop',
       clear: 'New chat',
       clearHint: 'Clear the conversation; checked tools stay.',
+      toBottom: 'Back to bottom',
       emptyTitle: 'Start a quick chat',
       empty: 'Your conversation stays in this page and clears when you close or reload it.',
       hint: 'Enter to send · Shift+Enter for a new line',
@@ -109,6 +110,7 @@ window.__ModuleLoader__.load({
       stop: '停止',
       clear: '新对话',
       clearHint: '清空对话，已勾选的工具保留。',
+      toBottom: '回到底部',
       emptyTitle: '开始临时对话',
       empty: '对话只保存在当前页面，关闭或刷新后清空。',
       hint: 'Enter 发送 · Shift+Enter 换行',
@@ -1325,7 +1327,7 @@ window.__ModuleLoader__.load({
       const [, force] = React.useReducer((x) => x + 1, 0);
       const listRef = React.useRef(null);
       const inputRef = React.useRef(null);
-      const pinnedRef = React.useRef(true);
+      const [following, setFollowing] = React.useState(true);
       const [draft, setDraft] = React.useState('');
       const focusInput = React.useCallback(() => inputRef.current?.focus({ preventScroll: true }), []);
 
@@ -1345,23 +1347,32 @@ window.__ModuleLoader__.load({
         loadEfforts();
         void loadTools();
       }, [routeKey]);
-      React.useEffect(() => {
-        if (pinnedRef.current && listRef.current) {
-          listRef.current.scrollTop = listRef.current.scrollHeight;
-        }
-      });
+      React.useLayoutEffect(() => {
+        const el = listRef.current;
+        if (!el) return;
+        const sync = () => {
+          if (following) el.scrollTop = el.scrollHeight;
+          else if (el.scrollHeight <= el.clientHeight) setFollowing(true);
+        };
+        sync();
+        // Streaming, expanding details and a growing composer all change the viewport.
+        const observer = new ResizeObserver(sync);
+        observer.observe(el);
+        observer.observe(el.firstElementChild);
+        return () => observer.disconnect();
+      }, [following]);
 
       const onScroll = () => {
         const el = listRef.current;
         if (!el) return;
-        pinnedRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 48;
+        setFollowing(el.scrollHeight - el.scrollTop - el.clientHeight < 48);
       };
 
       const submit = () => {
         const text = draft;
         if (!text.trim() || chat.streaming) return;
         setDraft('');
-        pinnedRef.current = true;
+        setFollowing(true);
         focusInput();
         void sendMessage(text);
       };
@@ -1391,7 +1402,7 @@ window.__ModuleLoader__.load({
             h('h2', { className: 'qkc-title' }, t('title')),
             h(ChatButton, {
               className: 'qkc-clear', variant: 'outline', title: t('clearHint'),
-              onClick: () => { chat.clear(); focusInput(); },
+              onClick: () => { setFollowing(true); chat.clear(); focusInput(); },
               disabled: chat.messages.length === 0,
             },
             h('span', { className: 'qkc-clear-icon', 'aria-hidden': true }, PlusIcon ? h(PlusIcon) : '+'),
@@ -1405,6 +1416,12 @@ window.__ModuleLoader__.load({
                 h('p', { className: 'qkc-empty-copy' }, t('empty')))
               : rows)),
         h('footer', { className: 'qkc-footer' },
+          !following && rows.length > 0 && h('div', { className: 'qkc-jump-slot qkc-content-width' },
+            h('button', {
+              type: 'button', className: 'qkc-jump', title: t('toBottom'), 'aria-label': t('toBottom'),
+              onClick: () => setFollowing(true),
+            }, ui?.IconChevronDownOutlineRegular
+              ? h(ui.IconChevronDownOutlineRegular, { size: 16 }) : '↓')),
           h('div', { className: 'qkc-composer qkc-content-width' },
             h('div', { className: 'qkc-input-wrap', 'data-draft': draft },
               h('textarea', {
@@ -1515,6 +1532,19 @@ window.__ModuleLoader__.load({
 .qkc-empty-title { margin: 0; font-size: 18px; font-weight: 600; line-height: 1.4; }
 .qkc-empty-copy { margin: 8px 0 0; font-size: 13px; line-height: 1.6; color: var(--dsw-alias-label-secondary); }
 .qkc-footer { padding: 0 var(--qkc-inset) 18px; }
+.qkc-jump-slot { position: relative; height: 0; }
+.qkc-jump {
+  --dsw-elevation-stroke-color: var(--dsw-alias-border-l3);
+  position: absolute; right: 0; bottom: 16px; z-index: 1;
+  display: flex; align-items: center; justify-content: center;
+  width: 34px; height: 34px; padding: 0; border: 0; border-radius: 50%; cursor: pointer;
+  color: var(--dsw-alias-label-primary);
+  background: var(--dsw-alias-button-floating-fill, var(--dsw-alias-bg-layer-1));
+  box-shadow: var(--dsw-elevation-panel, 0 2px 8px #0002);
+}
+@media (hover: hover) {
+  .qkc-jump:hover { background: var(--dsw-alias-button-floating-hover, var(--qkc-accent-surface)); }
+}
 .qkc-composer {
   position: relative;
   padding: 10px 12px 8px;
