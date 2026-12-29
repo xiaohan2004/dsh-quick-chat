@@ -44,7 +44,7 @@ window.__ModuleLoader__.load({
       send: 'Send',
       stop: 'Stop',
       clear: 'New chat',
-      clearHint: 'New tab (Alt+T / Alt+N)', closeTab: 'Close tab', rename: 'Rename',
+      clearHint: 'New tab', closeTab: 'Close tab', rename: 'Rename',
       generating: 'Generating', finished: 'Reply ready', confirmClose: 'Stop generating and close this tab?',
       toBottom: 'Back to bottom',
       emptyTitle: 'Start a quick chat',
@@ -110,7 +110,7 @@ window.__ModuleLoader__.load({
       send: '发送',
       stop: '停止',
       clear: '新对话',
-      clearHint: '新建标签页 (Alt+T / Alt+N)', closeTab: '关闭标签页', rename: '重命名',
+      clearHint: '新建标签页', closeTab: '关闭标签页', rename: '重命名',
       generating: '正在生成', finished: '回复已完成', confirmClose: '停止生成并关闭此标签页？',
       toBottom: '回到底部',
       emptyTitle: '开始临时对话',
@@ -1489,14 +1489,14 @@ window.__ModuleLoader__.load({
             if (e.key === 'Escape') { e.target.value = tab.name || ''; e.target.blur(); }
           },
         }) : h('button', {
-          className: 'qkc-name', title: title + ' (Alt+PgUp / Alt+PgDn)', 'aria-pressed': selected,
+          className: 'qkc-name', title, 'aria-pressed': selected,
           onClick: () => selectTab(tab), onDoubleClick: () => edit(true),
         }, title),
         (tab.chat.streaming || tab.unread) && h('span', {
           className: tab.chat.streaming ? 'qkc-busy' : 'qkc-unread',
           title: t(tab.chat.streaming ? 'generating' : 'finished'),
         }),
-        h('button', { className: 'qkc-close', title: t('closeTab') + ' (Alt+W)',
+        h('button', { className: 'qkc-close', title: t('closeTab'),
           'aria-label': t('closeTab') + ' ' + title, onClick: () => closeTab(tab, t) }, '×'));
     }
 
@@ -1511,21 +1511,7 @@ window.__ModuleLoader__.load({
       React.useLayoutEffect(() => {
         strip.current?.querySelector('[data-active=true]')?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
       }, [active, tabs.length]);
-      const shortcut = e => {
-        // Desktop DSH handles Ctrl+T/N/W before renderer key events arrive.
-        if (!e.altKey || e.ctrlKey || e.metaKey || e.shiftKey || e.nativeEvent.isComposing || e.defaultPrevented) return;
-        const code = e.code;
-        if (!['KeyT', 'KeyN', 'KeyW', 'PageUp', 'PageDown'].includes(code)) return;
-        e.preventDefault();
-        e.stopPropagation();
-        if (e.repeat) return;
-        if (code === 'PageUp' || code === 'PageDown') {
-          const offset = code === 'PageUp' ? -1 : 1;
-          selectTab(tabs[(tabs.indexOf(active) + offset + tabs.length) % tabs.length]);
-        } else if (code === 'KeyW') closeTab(active, t);
-        else addTab();
-      };
-      return h('section', { className: 'qkc-panel', tabIndex: -1, 'aria-label': t('title'), onKeyDownCapture: shortcut },
+      return h('section', { className: 'qkc-panel', 'aria-label': t('title') },
         h('header', { className: 'qkc-header' },
           h('div', { className: 'qkc-header-inner qkc-content-width' },
             h('h2', { className: 'qkc-title' }, t('title')),
