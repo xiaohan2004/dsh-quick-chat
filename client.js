@@ -1526,7 +1526,7 @@ window.__ModuleLoader__.load({
         h('header', { className: 'qkc-header' },
           h('div', { className: 'qkc-header-inner qkc-content-width' },
             h('h2', { className: 'qkc-title' }, t('title')),
-            tabs.length > 1 && h('div', { className: 'qkc-tabs', ref: strip },
+            h('div', { className: 'qkc-tabs', ref: strip },
               tabs.map(tab => h(Tab, { key: tab.id, tab, t }))),
             h('button', { className: 'qkc-add', title: t('clearHint'), 'aria-label': t('clear'), onClick: addTab },
               PlusIcon ? h(PlusIcon, { size: 16 }) : '+'))),
