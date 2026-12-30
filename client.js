@@ -1112,7 +1112,10 @@ window.__ModuleLoader__.load({
           const composer = anchor.closest('.qkc-composer');
           const menu = popover.current;
           const fit = () => {
-            const available = anchor.getBoundingClientRect().right - composer.getBoundingClientRect().left;
+            const bounds = composer.getBoundingClientRect();
+            const edge = anchor.getBoundingClientRect().right;
+            const available = Math.min(bounds.width, Math.max(350, edge - bounds.left));
+            menu.style.right = Math.min(0, edge - bounds.left - available) + 'px';
             menu.style.maxWidth = `${available}px`;
           };
           fit();
@@ -1327,8 +1330,8 @@ window.__ModuleLoader__.load({
         const [following, follow] = React.useState(chat.following);
         const setFollowing = value => { chat.following = value; follow(value); };
         React.useLayoutEffect(() => { listRef.current.scrollTop = chat.top; }, []);
-        const [draft, changeDraft] = React.useState(chat.draft);
-        const setDraft = value => { chat.draft = value; changeDraft(value); };
+        const draft = chat.draft;
+        const setDraft = value => { chat.draft = value; chat.notify(); };
         const focusInput = React.useCallback(() => inputRef.current?.focus({ preventScroll: true }), []);
 
         React.useEffect(() => chat.subscribe(force), []);
@@ -1351,6 +1354,7 @@ window.__ModuleLoader__.load({
           const el = listRef.current;
           if (!el) return;
           const sync = () => {
+            if (!el.clientHeight) return;
             if (following) el.scrollTop = el.scrollHeight;
             else if (el.scrollHeight <= el.clientHeight) setFollowing(true);
           };
@@ -1364,7 +1368,7 @@ window.__ModuleLoader__.load({
 
         const onScroll = () => {
           const el = listRef.current;
-          if (!el) return;
+          if (!el?.clientHeight) return;
           chat.top = el.scrollTop;
           setFollowing(el.scrollHeight - el.scrollTop - el.clientHeight < 48);
         };
@@ -1482,7 +1486,7 @@ window.__ModuleLoader__.load({
         editing ? h('input', {
           className: 'qkc-name', defaultValue: title, autoFocus: true, maxLength: 100,
           'aria-label': t('rename'), onFocus: e => e.target.select(),
-          onBlur: e => { tab.name = e.target.value.trim(); edit(false); },
+          onBlur: e => { tab.name = e.target.value.trim(); edit(false); updatePanel(); },
           onKeyDown: e => {
             if (e.nativeEvent.isComposing) return;
             if (e.key === 'Enter') e.target.blur();
@@ -1511,10 +1515,10 @@ window.__ModuleLoader__.load({
       React.useLayoutEffect(() => {
         strip.current?.querySelector('[data-active=true]')?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
       }, [active, tabs.length]);
-      return h('section', { className: 'qkc-panel', 'aria-label': t('title') },
+      return h('section', { className: props.compact ? 'qkc-panel qkc-side' : 'qkc-panel', 'aria-label': t('title') },
         h('header', { className: 'qkc-header' },
           h('div', { className: 'qkc-header-inner qkc-content-width' },
-            h('h2', { className: 'qkc-title' }, t('title')),
+            !props.compact && h('h2', { className: 'qkc-title' }, t('title')),
             h('div', { className: 'qkc-tabs', ref: strip },
               tabs.map(tab => h(Tab, { key: tab.id, tab, t }))),
             h('button', { className: 'qkc-add', title: t('clearHint'), 'aria-label': t('clear'), onClick: addTab },
@@ -1548,6 +1552,13 @@ window.__ModuleLoader__.load({
   background: var(--dsw-alias-bg-base, var(--dsw-alias-bg-layer-1));
   color: var(--dsw-alias-label-primary);
 }
+.qkc-panel.qkc-side { --qkc-inset: 12px; width: 100%; overflow: hidden; }
+.qkc-side .qkc-header { padding-block: 7px; }
+.qkc-side .qkc-tabs { border: none; padding-left: 0; }
+.qkc-side .qkc-list { padding-block: 12px; }
+.qkc-side .qkc-footer { padding-bottom: 10px; }
+.qkc-side .qkc-hint { display: none; }
+.qkc-side .qkc-send-controls { gap: 5px; }
 .qkc-content-width { box-sizing: border-box; width: 100%; max-width: 840px; margin-inline: auto; }
 .qkc-header {
   padding: 12px var(--qkc-inset);
@@ -1906,15 +1917,32 @@ window.__ModuleLoader__.load({
           return () => { element.remove(); };
         }, 'dsh-quick-chat: styles');
 
+        const panelProps = () => ({
+          t, getModelMenu, modelText: ctx.locale.bind('model'),
+          resolveText: text => ctx.locale.resolveText?.(text) ?? text,
+        });
         ctx.effect(() => ctx.slots.inject('main', () => ctx.slots.register({
-          name: 'main',
-          key: PANEL_ID,
-          locale: NS,
-          inject: () => ({
-            t, getModelMenu, modelText: ctx.locale.bind('model'),
-            resolveText: text => ctx.locale.resolveText?.(text) ?? text,
-          }),
+          name: 'main', key: PANEL_ID, locale: NS, inject: panelProps,
         }, DshQuickChatPanel)), 'dsh-quick-chat: main panel');
+
+        // The host owns each sidebar placement. Both entrances use the same page-level tabs.
+        ctx.inject(['sidebarRightTabs'], scope => {
+          scope.effect(() => scope.sidebarRightTabs.register({
+            id: PANEL_ID, kind: PANEL_ID, title: () => t('title'),
+            guide: [{ id: 'open', order: 40, title: () => t('title'),
+              description: () => t('empty'), icon: PanelIcon }],
+          }), 'dsh-quick-chat: sidebar type');
+          const body = 'sidebar.right.pane.tab';
+          scope.effect(() => scope.slots.inject(body, () => scope.slots.register({
+            name: body, key: PANEL_ID, locale: NS,
+            inject: () => ({ ...panelProps(), compact: true }),
+          }, DshQuickChatPanel)), 'dsh-quick-chat: sidebar body');
+          const title = body + '.title';
+          scope.effect(() => scope.slots.inject(title, () => scope.slots.register({
+            name: title, key: PANEL_ID,
+          }, ({ useTabInfo }) => h(React.Fragment, null,
+            h(PanelIcon, { size: 16 }), useTabInfo().tab.title))), 'dsh-quick-chat: sidebar title');
+        });
 
         ctx.effect(() => ctx.slots.inject('sidebar.panellist', () => ctx.slots.register({
           name: 'sidebar.panellist',
